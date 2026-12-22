@@ -44,17 +44,22 @@ def deduplicate(doc: Document, para: bool = True, chapter: bool = True,
         doc.blocks = kept
 
     if chapter and doc.chapters:
-        seen_ch: Set[str] = set()
+        from .structure import sync_chapters
+        sync_chapters(doc)
+        seen_ch: Dict[str, int] = {}
         dup_indices: Set[int] = set()
+        chapter_by_index = {c.index: c for c in doc.chapters}
         for c in doc.chapters:
             key = _norm(c.text)[:2000]
             if len(key) >= 50 and key in seen_ch:
                 stats["chapters_removed"] += 1
-                c.flags.append("重复章")
+                if "重复章" not in c.flags:
+                    c.flags.append("重复章")
+                c.duplicate_of = seen_ch[key]
                 dup_indices.add(c.index)
-            else:
-                seen_ch.add(key)
-        # 相似章节（基于前 500 字）
+            elif len(key) >= 50:
+                seen_ch[key] = c.index
+        # 相似章节（基于前 400 字）
         sigs = [(c.index, _norm(c.text)[:500]) for c in doc.chapters if c.index not in dup_indices]
         for i in range(len(sigs)):
             for j in range(i + 1, len(sigs)):
@@ -64,7 +69,17 @@ def deduplicate(doc: Document, para: bool = True, chapter: bool = True,
                 if SequenceMatcher(None, a[1][:400], b[1][:400]).ratio() >= similar_threshold:
                     dup_indices.add(b[0])
                     stats["similar_merged"] += 1
+                    cb = chapter_by_index.get(b[0])
+                    if cb is not None:
+                        if "重复章" not in cb.flags:
+                            cb.flags.append("重复章")
+                        cb.duplicate_of = a[0]
                     break
+        # 实际移除重复章节对应的正文块（章节条目保留并带 flag，便于报告）
+        if dup_indices:
+            before = len(doc.blocks)
+            doc.blocks = [b for b in doc.blocks if b.chapter_index not in dup_indices]
+            stats["chapter_blocks_removed"] = before - len(doc.blocks)
 
     return stats
 

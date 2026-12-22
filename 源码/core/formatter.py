@@ -17,6 +17,7 @@ from .models import BlockKind, Document, Hit, HitAction, TextBlock
 class FormatOptions:
     """排版配置。"""
     newline: str = "\n"                      # 统一换行符
+    normalize_newline: bool = True           # 是否统一换行符
     indent: str = "\u3000\u3000"             # 段首缩进（两个全角空格）
     indent_enabled: bool = True
     blank_between_paras: str = "one"         # none / one / keep
@@ -57,6 +58,8 @@ def normalize_punctuation(s: str, unify_quotes: bool = True,
     s = re.sub(r"(?<=[\u4e00-\u9fff])\!(?=\s*[\u4e00-\u9fff]?)", "！", s)
     s = re.sub(r"(?<=[\u4e00-\u9fff])\:(?=\s*[\u4e00-\u9fff]?)", "：", s)
     s = re.sub(r"(?<=[\u4e00-\u9fff])\;(?=\s*[\u4e00-\u9fff]?)", "；", s)
+    # 中文标点后紧跟汉字时的多余空格
+    s = re.sub(r"([，。！？；：、])[ \t]+(?=[\u4e00-\u9fff“”‘’])", r"\1", s)
     # 末尾半角标点（中文句）
     if re.search(r"[\u4e00-\u9fff]", s):
         s = re.sub(r"\.{3,}$", "……", s)
@@ -72,11 +75,22 @@ def normalize_punctuation(s: str, unify_quotes: bool = True,
     if unify_quotes:
         s = s.replace("„", "“").replace("«", "“").replace("»", "”")
         s = s.replace("``", "“").replace("''", "”")
-        # 中文语境下的直引号
-        s = re.sub(r'"(?=[^"]{1,200}")', "“", s, count=1)
+        # 中文语境下的直双引号 → 成对中文引号（交替开/闭）
+        if '"' in s and re.search(r"[\u4e00-\u9fff]", s):
+            out_q: List[str] = []
+            open_q = True
+            for ch in s:
+                if ch == '"':
+                    out_q.append("“" if open_q else "”")
+                    open_q = not open_q
+                else:
+                    out_q.append(ch)
+            s = "".join(out_q)
         # 配对修复：奇数个引号补一个
         if s.count("“") > s.count("”"):
             s += "”"
+        elif s.count("”") > s.count("“"):
+            s = "“" * (s.count("”") - s.count("“")) + s
     # 重复标点压缩
     if compress:
         s = re.sub(r"([！？?！。]){3,}", lambda m: m.group(1)[0], s)
@@ -139,13 +153,83 @@ def is_special_layout(text: str) -> bool:
     return False
 
 
+# ------------------------------------------------------------------ 段落拆分/合并
+
+_SENT_SPLIT_RE = re.compile(r"[^。！？!?…]+(?:[。！？!?…]+[”’」』]?)?")
+
+
+def split_long_paragraphs(text: str, limit: int) -> str:
+    """长段拆分：在句子边界处切分为不超过 limit 字的段落。"""
+    if limit <= 0:
+        return text
+    out: List[str] = []
+    for raw_line in text.split("\n"):
+        line = raw_line.strip()
+        if not line or len(line) <= limit or is_special_layout(line):
+            out.append(raw_line)
+            continue
+        parts = [m.group(0) for m in _SENT_SPLIT_RE.finditer(line)]
+        parts = [p for p in parts if p.strip()]
+        if not parts:
+            out.append(raw_line)
+            continue
+        buf = ""
+        for part in parts:
+            if buf and len(buf) + len(part) > limit:
+                out.append(buf)
+                buf = part
+            else:
+                buf += part
+        if buf:
+            out.append(buf)
+    return "\n".join(out)
+
+
+def merge_short_paragraphs(text: str, threshold: int) -> str:
+    """碎段合并：把被错误断开的短段（上一段未以句末标点结束）合并为自然段。"""
+    if threshold <= 0:
+        return text
+    lines = text.split("\n")
+    out: List[str] = []
+    buf = ""
+    enders = ("。", "！", "？", "…", "”", "’", "」", "』", ".", "!", "?")
+    for raw in lines:
+        s = raw.strip()
+        if not s:
+            if buf:
+                out.append(buf)
+                buf = ""
+            out.append("")
+            continue
+        if is_special_layout(s):
+            if buf:
+                out.append(buf)
+                buf = ""
+            out.append(s)
+            continue
+        if len(s) < threshold and (not buf or not buf.rstrip().endswith(enders)):
+            buf = (buf + s) if buf else s
+            if len(buf) >= threshold:
+                out.append(buf)
+                buf = ""
+        else:
+            if buf:
+                out.append(buf)
+                buf = ""
+            out.append(s)
+    if buf:
+        out.append(buf)
+    return "\n".join(out)
+
+
 # ------------------------------------------------------------------ 文本级格式化
 
 def format_text(text: str, opts: FormatOptions) -> str:
     """对纯文本执行排版规范化。"""
     s = text
     # 换行符统一
-    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    if opts.normalize_newline:
+        s = s.replace("\r\n", "\n").replace("\r", "\n")
     # Unicode 规范化
     if opts.unicode_nfkc:
         s = unicodedata.normalize("NFKC", s)
@@ -185,12 +269,17 @@ def format_text(text: str, opts: FormatOptions) -> str:
     # 中英文空格
     if opts.space_cn_en != "none":
         s = "\n".join(handle_space_cn_en(line, opts.space_cn_en) for line in s.split("\n"))
+    # 长段拆分 / 碎段合并
+    if opts.long_para_split > 0:
+        s = split_long_paragraphs(s, opts.long_para_split)
+    if opts.short_para_merge > 0:
+        s = merge_short_paragraphs(s, opts.short_para_merge)
     # 段首缩进
     if opts.indent_enabled:
         out = []
         for line in s.split("\n"):
             stripped = line.lstrip("\u3000 ")
-            if stripped and not is_special_layout(stripped):
+            if stripped:
                 out.append(opts.indent + stripped)
             else:
                 out.append(line)
@@ -218,11 +307,26 @@ def format_document(doc: Document, opts: FormatOptions,
             cur = b.text
         elif b.kind == BlockKind.SCENE:
             cur = "　　* * *"
+        elif opts.preserve_special and is_special_layout(b.text):
+            # 诗歌/歌词/书信等：保留原排版，不做缩进与合并
+            sub_opts = FormatOptions(**{**opts.__dict__, "indent_enabled": False,
+                                        "blank_between_paras": "keep",
+                                        "long_para_split": 0, "short_para_merge": 0})
+            cur = format_text(b.text, sub_opts)
         else:
             cur = format_text(b.text, opts)
         if cur != b.text:
             hits.append(Hit("format", HitAction.REPLACE, bi, 0, len(b.text),
                             b.text[:40], cur[:40], context=b.text[:60], line=b.line))
+        if (not mark_only and b.kind == BlockKind.BODY and "\n" in cur
+                and not b.meta.get("code")
+                and not (opts.preserve_special and is_special_layout(b.text))):
+            # 长段拆分（或其它排版产生的多行）拆成独立段落块，保证 EPUB/HTML 段落正确
+            parts = [p for p in cur.split("\n") if p.strip()]
+            if len(parts) > 1:
+                for p in parts:
+                    new_blocks.append(b.clone(text=p))
+                continue
         new_blocks.append(b.clone(text=cur) if not mark_only else b)
     if not mark_only:
         doc.blocks = new_blocks

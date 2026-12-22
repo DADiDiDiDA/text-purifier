@@ -181,6 +181,11 @@ def split_chapters(doc: Document, auto_split: bool = True,
         if b.kind == BlockKind.CHAPTER:
             flush()
             pending_chapter_blocks = []
+            if cur_volume is None:
+                # 没有显式分卷时建立隐式「正文」卷，保证章节归属稳定
+                cur_volume = Volume(index=volume_idx, title="正文")
+                volumes.append(cur_volume)
+                volume_idx += 1
             raw_num, num = parse_chapter_number(b.text)
             title = normalize_chapter_title(b.text, use_cn) if normalize_titles else b.text.strip()
             cur_chapter = Chapter(
@@ -190,10 +195,16 @@ def split_chapters(doc: Document, auto_split: bool = True,
                 flags=[],
             )
             b.chapter_index = chapter_idx
-            b.volume_index = cur_volume.index if cur_volume else -1
+            b.volume_index = cur_volume.index
             chapter_idx += 1
             continue
         if cur_chapter is None:
+            if b.kind in (BlockKind.TITLE, BlockKind.AUTHOR, BlockKind.INTRO,
+                          BlockKind.META, BlockKind.TOC):
+                # 卷首元数据/目录/书名页不属于正文，不创建「卷首」章节
+                b.chapter_index = -1
+                b.volume_index = cur_volume.index if cur_volume else -1
+                continue
             if auto_split:
                 # 未分章前的正文归入「卷首」章，占用一个独立 index
                 if cur_volume is None:
@@ -219,13 +230,32 @@ def split_chapters(doc: Document, auto_split: bool = True,
     }
 
 
+def sync_chapters(doc: Document) -> None:
+    """在 blocks 被改写（排版/去重/清洗）后，重新同步各章节的 blocks 与字数。
+
+    章节标题块（CHAPTER / VOLUME）本身不计入正文 blocks，与分章时保持一致。
+    """
+    by_index = {c.index: c for c in doc.chapters}
+    for c in doc.chapters:
+        c.blocks = []
+    for b in doc.blocks:
+        if b.kind in (BlockKind.CHAPTER, BlockKind.VOLUME):
+            continue
+        c = by_index.get(b.chapter_index)
+        if c is not None:
+            c.blocks.append(b)
+    for c in doc.chapters:
+        c.word_count = sum(len(x.text.strip()) for x in c.blocks)
+
+
 # ------------------------------------------------------------------ 目录生成
 
 def generate_toc(doc: Document) -> List[str]:
     """生成目录文本行。"""
     lines: List[str] = []
     for v in doc.volumes:
-        if v.title:
+        # 隐式「正文」卷（原始卷标题为空）不输出卷名，避免目录多一行
+        if v.title and (v.raw_title or v.title != "正文"):
             lines.append(v.title)
         for ci in v.chapters:
             if 0 <= ci < len(doc.chapters):
@@ -248,6 +278,8 @@ def detect_structure_issues(doc: Document) -> List[Issue]:
     prev_valid: int = 0
     for c in chapters:
         if c.number_normalized <= 0:
+            if c.raw_title in ("卷首", "正文") or c.title in ("卷首", "正文"):
+                continue
             issues.append(Issue("abnormal_number", "warning",
                                 f"章节号无法识别: {c.raw_title}",
                                 location=f"章节#{c.index}"))

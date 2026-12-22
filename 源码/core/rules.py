@@ -65,6 +65,7 @@ DEFAULT_RULES: List[RuleSpec] = [
     RuleSpec("ellipsis", "省略号统一", "format"),
     RuleSpec("dash", "破折号统一", "format"),
     RuleSpec("book_title", "书名号统一", "format"),
+    RuleSpec("compress_punct", "重复标点压缩", "format", enabled=False),
     RuleSpec("space_cn_en", "中英文空格", "format", enabled=False),
     RuleSpec("split_paragraph", "长段拆分", "format", enabled=False),
     RuleSpec("merge_paragraph", "碎段合并", "format", enabled=False),
@@ -108,7 +109,8 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
                   "remove_duplicate_paras": True},
         "ocrfix": {"enable_ocr_chars": False, "enable_punct": True,
                    "enable_fullwidth": True, "merge_lines": False, "fix_indent_flag": False,
-                   "convert": "none", "protect_dialogue": True},
+                   "convert": "none", "protect_dialogue": True,
+                   "remove_garbled": False, "case_mode": "keep"},
     },
     "published": {
         "label": "出版小说",
@@ -138,7 +140,8 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
                   "remove_duplicate_paras": True},
         "ocrfix": {"enable_ocr_chars": False, "enable_punct": True,
                    "enable_fullwidth": True, "merge_lines": False, "fix_indent_flag": False,
-                   "convert": "t2s", "protect_dialogue": True},
+                   "convert": "t2s", "protect_dialogue": True,
+                   "remove_garbled": False, "case_mode": "keep"},
     },
     "ocr_book": {
         "label": "OCR扫描书",
@@ -168,7 +171,8 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
                   "remove_duplicate_paras": True},
         "ocrfix": {"enable_ocr_chars": True, "enable_punct": True,
                    "enable_fullwidth": True, "merge_lines": True, "fix_indent_flag": True,
-                   "convert": "t2s", "protect_dialogue": True},
+                   "convert": "t2s", "protect_dialogue": True,
+                   "remove_garbled": True, "case_mode": "keep"},
     },
     "english": {
         "label": "英文小说",
@@ -198,7 +202,8 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
                   "remove_duplicate_paras": True},
         "ocrfix": {"enable_ocr_chars": False, "enable_punct": False,
                    "enable_fullwidth": False, "merge_lines": False, "fix_indent_flag": False,
-                   "convert": "none", "protect_dialogue": True},
+                   "convert": "none", "protect_dialogue": True,
+                   "remove_garbled": False, "case_mode": "keep"},
     },
     "llm_corpus": {
         "label": "LLM训练语料",
@@ -215,7 +220,7 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
             "toc": False, "missing_chapter": True, "chapter_words": True,
             "newline": True, "blank_lines": True, "spaces": True, "indent": False,
             "punct": True, "quotes": True, "ellipsis": True, "dash": True,
-            "book_title": True, "space_cn_en": "none", "split_paragraph": True,
+            "book_title": True, "space_cn_en": False, "split_paragraph": True,
             "merge_paragraph": True, "scene": False,
             "unicode_nfkc": True, "case": False, "number": True, "grammar": False,
         },
@@ -228,7 +233,8 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
                   "remove_duplicate_paras": True},
         "ocrfix": {"enable_ocr_chars": True, "enable_punct": True,
                    "enable_fullwidth": True, "merge_lines": True, "fix_indent_flag": False,
-                   "convert": "t2s", "protect_dialogue": False},
+                   "convert": "t2s", "protect_dialogue": False,
+                   "remove_garbled": True, "case_mode": "keep"},
     },
 }
 

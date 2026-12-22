@@ -16,7 +16,7 @@ from .formatter import FormatOptions, format_document, normalize_scene_separator
 from .models import BlockKind, Document, TextBlock, now_iso
 from .ocr_engine import ocr_pdf_page
 from .parsers import parse_file
-from .rules import RuleSet
+from .rules import RuleSet, compile_custom_rules
 
 # ------------------------------------------------------------------ 选项
 
@@ -74,7 +74,7 @@ class Pipeline:
         # 1. 解析
         prog(0, 100, "解析中")
         try:
-            ocr_func = (ocr_pdf_page if self.rules.is_enabled("garble") and self.opts["use_ocr"] else None)
+            ocr_func = ocr_pdf_page if self.opts.get("use_ocr") else None
             doc = parse_file(path, use_ocr=self.opts["use_ocr"], ocr_func=ocr_func,
                              progress=lambda c, t: prog(int(c / max(1, t) * 25), 100, "解析中"))
         except Exception as e:
@@ -92,22 +92,29 @@ class Pipeline:
         if doc.report.errors:
             return doc
 
+        dry_run = bool(self.opts["dry_run"])
+        enabled = self.rules.enabled_ids()
+
         # 2. 噪声剥离
         prog(25, 100, "噪声剥离")
-        if self.rules.enabled_ids() & {
+        compiled_custom = compile_custom_rules(self.rules.custom_rules)
+        need_clean = bool(enabled & {
             "url", "domain", "qq_group", "wechat", "email", "telephone",
             "pirate_watermark", "request_support", "author_words",
             "anti_piracy_notice", "html_tag", "zero_width",
             "duplicate_paragraph", "duplicate_line",
-        }:
+        }) or bool(compiled_custom) or bool(self.rules.blacklist)
+        if need_clean:
             clean_opts = self.rules.clean_opts()
             cleaner.clean_document(
-                doc, rules=cleaner.build_rules(self.rules.enabled_ids()),
+                doc, rules=cleaner.build_rules(enabled),
                 whitelist=self.rules.whitelist,
+                custom_rules=compiled_custom,
+                blacklist=self.rules.blacklist,
                 extract_notes=clean_opts.get("extract_notes", True),
-                remove_duplicate_lines=clean_opts.get("remove_duplicate_lines", True),
-                remove_duplicate_paras=clean_opts.get("remove_duplicate_paras", True),
-                mark_only=self.opts["dry_run"],
+                remove_duplicate_lines=self.rules.is_enabled("duplicate_line"),
+                remove_duplicate_paras=self.rules.is_enabled("duplicate_paragraph"),
+                mark_only=dry_run,
             )
 
         # 3. OCR 与乱码修复 / 繁简转换
@@ -118,26 +125,44 @@ class Pipeline:
             convert = ocr_opts.get("convert", "t2s")
         ocrfix.repair_document(
             doc,
-            enable_ocr_chars=self.rules.is_enabled("ocr_char") and ocr_opts.get("enable_ocr_chars", True),
-            enable_punct=self.rules.is_enabled("punct_ocr") and ocr_opts.get("enable_punct", True),
-            enable_fullwidth=self.rules.is_enabled("fullwidth") and ocr_opts.get("enable_fullwidth", True),
-            merge_lines=self.rules.is_enabled("merge_lines") and ocr_opts.get("merge_lines", True),
+            enable_ocr_chars=self.rules.is_enabled("ocr_char"),
+            enable_punct=self.rules.is_enabled("punct_ocr"),
+            enable_fullwidth=self.rules.is_enabled("fullwidth"),
+            merge_lines=self.rules.is_enabled("merge_lines"),
             fix_indent_flag=ocr_opts.get("fix_indent_flag", False),
             convert=convert,
             protected=self.rules.whitelist,
             protect_dialogue=ocr_opts.get("protect_dialogue", True),
-            mark_only=self.opts["dry_run"],
+            remove_garbled=self.rules.is_enabled("garble") and ocr_opts.get("remove_garbled", False),
+            mark_only=dry_run,
+        )
+
+        # 3.1 语言规范化：英文大小写 / 数字格式 / 常见错别字
+        case_mode = "keep"
+        if self.rules.is_enabled("case"):
+            case_mode = ocr_opts.get("case_mode", "")
+            if not case_mode or case_mode == "keep":
+                case_mode = "lower"  # 启用大小写规则但未指定策略时，统一为小写
+        ocrfix.apply_language_rules(
+            doc,
+            case_mode=case_mode,
+            fix_numbers=self.rules.is_enabled("number"),
+            fix_typos=self.rules.is_enabled("grammar"),
+            protected=self.rules.whitelist,
+            protect_dialogue=ocr_opts.get("protect_dialogue", True),
+            mark_only=dry_run,
         )
 
         # 4. 章节与结构
         prog(55, 100, "结构处理")
         struct_opts = self.rules.structure_opts()
         structure.repair_chapter_boundaries(doc)
+        number_style = struct_opts.get("number_style", "keep") if self.rules.is_enabled("chapter_number") else "keep"
         structure.split_chapters(
             doc,
             auto_split=self.rules.is_enabled("auto_chapter"),
-            normalize_titles=self.rules.is_enabled("normalize_title") and struct_opts.get("normalize_titles", True),
-            number_style=struct_opts.get("number_style", "keep"),
+            normalize_titles=self.rules.is_enabled("normalize_title"),
+            number_style=number_style,
         )
         structure.extract_metadata(doc)
         # 同步元数据到报告（报告持有独立 Metadata 实例）
@@ -150,25 +175,34 @@ class Pipeline:
         # 5. 排版规范化
         prog(70, 100, "排版规范化")
         fmt_opts = self.rules.format_opts()
+        split_threshold = fmt_opts.get("long_para_split", 0) or 600
+        merge_threshold = fmt_opts.get("short_para_merge", 0) or 30
+        space_mode = "none"
+        if self.rules.is_enabled("space_cn_en"):
+            space_mode = fmt_opts.get("space_cn_en", "add")
+            if not space_mode or space_mode == "none":
+                space_mode = "add"
         fmt = FormatOptions(
             indent=fmt_opts.get("indent", "\u3000\u3000"),
-            indent_enabled=self.rules.is_enabled("indent") and fmt_opts.get("indent_enabled", True),
+            indent_enabled=self.rules.is_enabled("indent"),
             blank_between_paras=fmt_opts.get("blank_between_paras", "one"),
             remove_extra_blanks=self.rules.is_enabled("blank_lines"),
             remove_extra_spaces=self.rules.is_enabled("spaces"),
-            remove_zero_width=True,
-            normalize_punct=self.rules.is_enabled("punct") and fmt_opts.get("normalize_punct", True),
-            unify_quotes=self.rules.is_enabled("quotes") and fmt_opts.get("unify_quotes", True),
-            unify_ellipsis=self.rules.is_enabled("ellipsis") and fmt_opts.get("unify_ellipsis", True),
-            unify_dash=self.rules.is_enabled("dash") and fmt_opts.get("unify_dash", True),
-            unify_book_title=self.rules.is_enabled("book_title") and fmt_opts.get("unify_book_title", True),
-            compress_punct=fmt_opts.get("compress_punct", False),
-            space_cn_en=fmt_opts.get("space_cn_en", "none"),
-            unicode_nfkc=self.rules.is_enabled("unicode_nfkc") and fmt_opts.get("unicode_nfkc", False),
-            long_para_split=fmt_opts.get("long_para_split", 0),
-            short_para_merge=fmt_opts.get("short_para_merge", 0),
+            remove_zero_width=self.rules.is_enabled("zero_width"),
+            normalize_newline=self.rules.is_enabled("newline"),
+            normalize_punct=self.rules.is_enabled("punct"),
+            unify_quotes=self.rules.is_enabled("quotes"),
+            unify_ellipsis=self.rules.is_enabled("ellipsis"),
+            unify_dash=self.rules.is_enabled("dash"),
+            unify_book_title=self.rules.is_enabled("book_title"),
+            compress_punct=self.rules.is_enabled("compress_punct"),
+            space_cn_en=space_mode,
+            unicode_nfkc=self.rules.is_enabled("unicode_nfkc"),
+            long_para_split=split_threshold if self.rules.is_enabled("split_paragraph") else 0,
+            short_para_merge=merge_threshold if self.rules.is_enabled("merge_paragraph") else 0,
         )
-        format_document(doc, fmt, mark_only=self.opts["dry_run"])
+        format_document(doc, fmt, mark_only=dry_run)
+        structure.sync_chapters(doc)
 
         # 6. 去重与质量评估
         prog(82, 100, "质量评估")
@@ -177,6 +211,7 @@ class Pipeline:
             para=self.rules.is_enabled("duplicate_paragraph"),
             chapter=self.rules.is_enabled("duplicate_chapter"),
         )
+        structure.sync_chapters(doc)
         report.quality.stats.update(dedup_stats)
         quality.assess_quality(doc)
         quality.compute_fingerprint(doc)
@@ -195,7 +230,16 @@ class Pipeline:
             os.path.dirname(path), "净化输出")
         if not basename:
             basename = os.path.splitext(os.path.basename(path))[0]
-        if not self.opts["dry_run"]:
+        effective_toc = self.opts["with_toc"] and self.rules.is_enabled("toc")
+        if dry_run:
+            # 干跑：只输出报告，不写净化版/原始版/差异版
+            if self.opts["save_report"]:
+                export_document(
+                    doc, out_dir, basename,
+                    formats=[], save_report=True,
+                    save_extracted=False, with_toc=False, reading_layout=False,
+                )
+        else:
             export_document(
                 doc, out_dir, basename,
                 formats=self.opts["output_formats"],
@@ -204,7 +248,7 @@ class Pipeline:
                 original_blocks=original_blocks,
                 save_report=self.opts["save_report"],
                 save_extracted=self.opts["save_extracted"],
-                with_toc=self.opts["with_toc"],
+                with_toc=effective_toc,
                 reading_layout=self.opts["reading_layout"],
             )
 
@@ -225,7 +269,11 @@ class Pipeline:
             opts["save_report"] = False
             p = Pipeline(opts)
             p.set_rules(self.rules)
-            return p.process_file(tmp, basename=filename)
+            doc = p.process_file(tmp, basename=filename)
+            # 临时文件会被删除，报告里用可读名称代替临时路径
+            if doc.report.source_path == tmp:
+                doc.report.source_path = filename
+            return doc
         finally:
             try:
                 os.remove(tmp)

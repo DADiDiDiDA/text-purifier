@@ -17,7 +17,8 @@ import re
 import sys
 from typing import Callable, Iterator, List, Optional, Tuple
 
-from .encoding import decode_file, detect_encoding, normalize_encoding_name
+from .encoding import (decode_file, detect_encoding, iter_decoded_chunks,
+                       normalize_encoding_name)
 from .models import BlockKind, Document, Metadata, TextBlock, Volume
 
 # ------------------------------------------------------------------ 结构识别正则
@@ -37,6 +38,8 @@ RE_TOC_LINE = re.compile(r"(?:\.{3,}|…{2,}|—{2,}|- {2,})\s*[0-9]{1,4}\s*$|"
 RE_INTRO = re.compile(r"^\s*(?:内容简介|简介|内容简介：|内容提要|摘要|abstract|synopsis|description)\s*[:：]?\s*$", re.I)
 RE_AUTHOR = re.compile(r"^\s*(?:作者|author|著者|撰稿)\s*[:：]\s*(.+)$", re.I)
 RE_SCENE = re.compile(r"^\s*(?:\*\s*\*\s*\*|[-=～~]{3,}|[＊]{3,}|[·•]{3,})\s*$")
+RE_META = re.compile(r"^\s*(?:书名|简介|内容简介|内容提要|摘要|更新时间|字数|标签|"
+                     r"出版社|语言|状态|分类|类型|连载状态)\s*[:：]")
 RE_BLANK = re.compile(r"^\s*$")
 
 
@@ -54,6 +57,8 @@ def classify_line(line: str, in_toc: bool = False) -> BlockKind:
     m = RE_AUTHOR.match(s)
     if m:
         return BlockKind.AUTHOR
+    if RE_META.match(s):
+        return BlockKind.META
     if RE_VOLUME.match(s) and len(s) <= 40:
         return BlockKind.VOLUME
     if RE_CHAPTER.match(s) and len(s) <= 60:
@@ -68,32 +73,46 @@ def _mk(kind: BlockKind, text: str, order: int, **kw) -> TextBlock:
 # ------------------------------------------------------------------ TXT
 
 def parse_txt(path: str, progress: Optional[Callable[[int, int], None]] = None) -> Tuple[List[TextBlock], str]:
-    """流式解析纯文本，返回 (blocks, 编码名)。逐行处理，内存占用与单行长度相关。"""
-    enc, text = decode_file(path)
-    # 统一换行符
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    lines = text.split("\n")
+    """流式解析纯文本，返回 (blocks, 编码名)。
+
+    逐块读取并增量解码，内存占用只与块大小和单行长度相关，可处理超大文件。
+    """
     blocks: List[TextBlock] = []
     in_toc = False
     toc_run = 0
-    for i, line in enumerate(lines):
+    line_idx = 0
+    enc_name = "UTF-8"
+    buf = ""
+
+    def handle_line(line: str):
+        nonlocal in_toc, toc_run, line_idx
+        line = line.rstrip("\r")
         stripped = line.strip()
         kind = classify_line(line, in_toc)
-        # 目录区判定：连续多行命中目录特征
         if kind == BlockKind.TOC:
             toc_run += 1
             in_toc = toc_run >= 2
         elif stripped:
             toc_run = 0
             in_toc = False
-        if kind == BlockKind.UNKNOWN:  # 空行不单独成块，由排版层处理
-            continue
-        blocks.append(_mk(kind, line, i, line=i + 1))
-        if progress and i % 500 == 0:
-            progress(i, len(lines))
+        if kind != BlockKind.UNKNOWN:
+            blocks.append(_mk(kind, line, line_idx, line=line_idx + 1))
+        line_idx += 1
+
+    for chunk, read, total, enc in iter_decoded_chunks(path):
+        enc_name = normalize_encoding_name(enc)
+        buf += chunk
+        parts = buf.split("\n")
+        buf = parts.pop()
+        for line in parts:
+            handle_line(line)
+        if progress:
+            progress(read, total)
+    if buf:
+        handle_line(buf)
     if progress:
-        progress(len(lines), len(lines))
-    return blocks, normalize_encoding_name(enc)
+        progress(1, 1)
+    return blocks, enc_name
 
 
 # ------------------------------------------------------------------ Markdown
@@ -145,7 +164,12 @@ def parse_html(path: str) -> Tuple[List[TextBlock], str]:
         raw = f.read()
     try:
         from bs4 import BeautifulSoup
-        soup = BeautifulSoup(raw, "html.parser")
+        # 先按字节样本检测编码，再交给 BeautifulSoup，避免 meta 缺失时误判
+        enc_guess, _ = detect_encoding(raw[:262144])
+        try:
+            soup = BeautifulSoup(raw, "html.parser", from_encoding=enc_guess)
+        except Exception:
+            soup = BeautifulSoup(raw, "html.parser")
         # 去脚本/样式/隐藏元素
         for tag in soup(["script", "style", "noscript", "svg", "iframe"]):
             tag.decompose()
@@ -157,6 +181,9 @@ def parse_html(path: str) -> Tuple[List[TextBlock], str]:
             blocks.append(_mk(BlockKind.TITLE, title, 0))
         idx = 1
         for tag in soup.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "li", "blockquote"]):
+            if tag.name == "div" and tag.find(
+                    ["p", "div", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6"]):
+                continue  # 跳过外层容器，避免与子段落重复提取
             txt = tag.get_text(" ", strip=True)
             if not txt or len(txt) > 20000:
                 continue
@@ -173,7 +200,7 @@ def parse_html(path: str) -> Tuple[List[TextBlock], str]:
                 kind = classify_line(txt)
             blocks.append(_mk(kind, txt, idx, line=idx))
             idx += 1
-        return blocks, "UTF-8"
+        return blocks, normalize_encoding_name(enc_guess)
     except ImportError:
         enc, text = detect_encoding(raw)
         text = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", "", text)
@@ -241,10 +268,11 @@ def parse_docx(path: str) -> Tuple[List[TextBlock], str]:
         txt = p.text.strip()
         if not txt:
             continue
-        style = (p.style.name or "").lower() if p.style else ""
-        if "title" in style or p.style.name == "Title":
+        style_name = (p.style.name or "") if p.style else ""
+        style = style_name.lower()
+        if "title" in style or style_name == "Title":
             kind = BlockKind.TITLE
-        elif style.startswith("heading 1") or p.style.name == "Heading 1":
+        elif style.startswith("heading 1") or style_name == "Heading 1":
             kind = BlockKind.VOLUME
         elif style.startswith("heading") or "标题" in style:
             kind = BlockKind.CHAPTER
@@ -311,12 +339,18 @@ def parse_epub(path: str) -> Tuple[List[TextBlock], Metadata, List[str]]:
     order = 0
     for spine_id, _linear in book.spine:
         item = book.get_item_with_id(spine_id)
-        if item is None or item.get_type() != epub.EpubHtml:
+        if item is None or not isinstance(item, epub.EpubHtml):
+            continue
+        # 跳过导航页（目录已在前面从 book.toc 提取，避免重复）
+        if isinstance(item, epub.EpubNav) or item.get_name() in ("nav.xhtml", "toc.xhtml"):
             continue
         soup = BeautifulSoup(item.get_content(), "html.parser")
         for tag in soup(["script", "style", "noscript", "svg"]):
             tag.decompose()
         for node in soup.find_all(["h1", "h2", "h3", "h4", "p", "div", "li", "blockquote"]):
+            if node.name == "div" and node.find(
+                    ["p", "div", "li", "blockquote", "h1", "h2", "h3", "h4"]):
+                continue  # 跳过外层容器，避免与子段落重复提取
             txt = node.get_text(" ", strip=True)
             if not txt or len(txt) > 20000:
                 continue

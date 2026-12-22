@@ -30,7 +30,8 @@ def render_clean_text(doc: Document, with_toc: bool = False,
         lines.append("")
         lines.append("")
     for b in doc.blocks:
-        if b.kind == BlockKind.TOC and with_toc:
+        if b.kind == BlockKind.TOC:
+            # 目录块始终不直接输出；需要目录时按章节重新生成
             continue
         lines.append(b.text)
     text = "\n".join(lines)
@@ -53,7 +54,7 @@ def render_markdown(doc: Document) -> str:
         lines.append(doc.metadata.intro)
         lines.append("")
     for b in doc.blocks:
-        if b.kind == BlockKind.TITLE:
+        if b.kind == BlockKind.TITLE or b.kind == BlockKind.TOC:
             continue
         elif b.kind == BlockKind.VOLUME:
             lines.append(f"## {b.text}")
@@ -86,7 +87,7 @@ def render_html(doc: Document, css: str = "") -> str:
         parts.append(f'<div class="intro">{html.escape(doc.metadata.intro)}</div>')
     for b in doc.blocks:
         txt = html.escape(b.text)
-        if b.kind == BlockKind.TITLE:
+        if b.kind == BlockKind.TITLE or b.kind == BlockKind.TOC:
             continue
         elif b.kind == BlockKind.VOLUME:
             parts.append(f'<h2 class="volume">{txt}</h2>')
@@ -215,9 +216,17 @@ def export_document(doc: Document, out_dir: str, basename: str,
                     with_toc: bool = False,
                     reading_layout: bool = False) -> Dict[str, str]:
     """导出全部产物，返回 {类型: 路径}。"""
-    formats = formats or ["txt"]
-    os.makedirs(out_dir, exist_ok=True)
+    formats = formats or []
     outputs: Dict[str, str] = {}
+    # basename 可能包含相对子目录（批量处理保留目录结构），逐文件建父目录
+    base = os.path.join(out_dir, basename)
+
+    def _p(suffix: str) -> str:
+        path = base + suffix
+        parent = os.path.dirname(path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        return path
 
     clean_text = render_clean_text(doc, with_toc, reading_layout)
 
@@ -225,7 +234,7 @@ def export_document(doc: Document, out_dir: str, basename: str,
         fmt = fmt.lower()
         if fmt not in SUPPORTED_OUTPUT:
             continue
-        path = os.path.join(out_dir, f"{basename}.净化版.{fmt}")
+        path = _p(f".净化版.{fmt}")
         if fmt == "txt":
             with open(path, "w", encoding="utf-8", newline="\n") as f:
                 f.write(clean_text)
@@ -243,21 +252,34 @@ def export_document(doc: Document, out_dir: str, basename: str,
 
     # 原始版
     if save_original:
-        orig_path = os.path.join(out_dir, f"{basename}.原始版.txt")
+        orig_path = _p(".原始版.txt")
         with open(orig_path, "w", encoding="utf-8", newline="\n") as f:
             f.write("\n".join(original_blocks) if original_blocks else clean_text)
         outputs["original"] = orig_path
 
     # 差异版
     if save_diff and original_blocks is not None:
-        diff_path = os.path.join(out_dir, f"{basename}.差异版.txt")
+        diff_path = _p(".差异版.txt")
         with open(diff_path, "w", encoding="utf-8", newline="\n") as f:
             f.write(render_diff(doc, original_blocks))
         outputs["diff"] = diff_path
 
+    # 先写入主输出路径，再写报告（保证报告里的 output_path 有值）
+    first_fmt = None
+    for fmt in formats:
+        if fmt.lower() in SUPPORTED_OUTPUT:
+            first_fmt = fmt.lower()
+            break
+    if first_fmt:
+        doc.report.output_path = outputs.get(first_fmt, "")
+    elif outputs:
+        doc.report.output_path = next(iter(outputs.values()))
+
     # 报告
     if save_report:
-        report_path = os.path.join(out_dir, f"{basename}.处理报告.json")
+        report_path = _p(".处理报告.json")
+        if not doc.report.output_path:
+            doc.report.output_path = report_path
         with open(report_path, "w", encoding="utf-8") as f:
             json.dump(doc.report.to_dict(), f, ensure_ascii=False, indent=2)
         outputs["report"] = report_path
@@ -267,11 +289,10 @@ def export_document(doc: Document, out_dir: str, basename: str,
         for key, values in doc.report.extracted.items():
             if not values:
                 continue
-            ext_path = os.path.join(out_dir, f"{basename}.{key}.txt")
+            ext_path = _p(f".{key}.txt")
             with open(ext_path, "w", encoding="utf-8", newline="\n") as f:
                 f.write("\n".join(values))
             outputs[key] = ext_path
 
-    doc.report.output_path = outputs.get(formats[0] if formats else "txt", "")
     doc.report.finished_at = now_iso()
     return outputs

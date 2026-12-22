@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -35,7 +36,7 @@ from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl, StatTile, 
                      Toast, SectionHeading)
 
 APP_NAME = "文本净化器"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 CONFIG_DIR = "config"
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 OUTPUT_DIR = "输出"
@@ -113,7 +114,9 @@ DEFAULT_CONFIG = {
         "save_original": False, "save_diff": False, "save_report": True,
         "save_extracted": True, "with_toc": False, "reading_layout": False,
         "use_ocr": True, "scene_style": "star", "max_workers": 4,
-        "whitelist": [], "blacklist": [], "rule_overrides": {},
+        "reading_layout": False, "dry_run": False,
+        "whitelist": [], "blacklist": [], "custom_rules": [],
+        "rule_overrides": {},
     },
     "geometry": {"width": 1180, "height": 780},
 }
@@ -201,17 +204,16 @@ class BatchWorker(QThread):
 
             def proc(task):
                 rules = RuleSet.from_dict(self.rules_dict)
-                p = pipeline_mod.Pipeline(dict(self.options))
-                p.set_rules(rules)
                 out_dir = self.options.get("output_dir") or os.path.join(
                     os.path.dirname(task.path), "净化输出")
-                p2 = pipeline_mod.Pipeline(dict(self.options, output_dir=out_dir))
-                p2.set_rules(rules)
-                doc = p2.process_file(task.path, basename=os.path.splitext(task.rel_path)[0])
+                p = pipeline_mod.Pipeline(dict(self.options, output_dir=out_dir))
+                p.set_rules(rules)
+                doc = p.process_file(task.path, basename=os.path.splitext(task.rel_path)[0])
                 return doc.report.output_path or ""
 
             bp = BatchProcessor(proc, max_workers=self.max_workers,
-                                state_path=state_path, log_path=log_path)
+                                state_path=state_path, log_path=log_path,
+                                source_dir=self.source_dir)
             self.processor = bp
             results = bp.run(tasks, resume=self.resume,
                              progress=lambda d, t, name: self.progress.emit(d, t, name))
@@ -488,14 +490,17 @@ class MainWindow(QWidget):
         tpl_col.addWidget(self.tpl_combo)
         cfg_row.addLayout(tpl_col)
 
-        # 输出格式
+        # 输出格式（多选）
         fmt_col = QVBoxLayout()
+        fmt_col.setSpacing(4)
         fmt_col.addWidget(QLabel("输出格式"))
-        self.fmt_combo = QComboBox()
+        selected_fmts = set(proc.get("output_formats") or ["txt"])
+        self.fmt_switches = {}
         for label, key in [("TXT", "txt"), ("Markdown", "md"), ("HTML", "html"),
                            ("JSON 章节结构", "json"), ("EPUB", "epub")]:
-            self.fmt_combo.addItem(label, key)
-        fmt_col.addWidget(self.fmt_combo)
+            sw = ToggleSwitch(key in selected_fmts)
+            self.fmt_switches[key] = sw
+            fmt_col.addWidget(self._toggle_row(label, sw))
         cfg_row.addLayout(fmt_col)
 
         # 选项开关
@@ -504,6 +509,7 @@ class MainWindow(QWidget):
         self.sw_toc = ToggleSwitch(proc.get("with_toc", False)); opt_col.addWidget(self._toggle_row("生成目录", self.sw_toc))
         self.sw_report = ToggleSwitch(proc.get("save_report", True)); opt_col.addWidget(self._toggle_row("处理报告", self.sw_report))
         self.sw_ocr = ToggleSwitch(proc.get("use_ocr", True)); opt_col.addWidget(self._toggle_row("OCR 扫描件", self.sw_ocr))
+        self.sw_dry = ToggleSwitch(proc.get("dry_run", False)); opt_col.addWidget(self._toggle_row("干跑（只报告）", self.sw_dry))
         cfg_row.addLayout(opt_col)
 
         opt_col2 = QVBoxLayout()
@@ -511,6 +517,7 @@ class MainWindow(QWidget):
         self.sw_original = ToggleSwitch(proc.get("save_original", False)); opt_col2.addWidget(self._toggle_row("原始版", self.sw_original))
         self.sw_diff = ToggleSwitch(proc.get("save_diff", False)); opt_col2.addWidget(self._toggle_row("差异版", self.sw_diff))
         self.sw_extracted = ToggleSwitch(proc.get("save_extracted", True)); opt_col2.addWidget(self._toggle_row("提取作者话/广告", self.sw_extracted))
+        self.sw_reading = ToggleSwitch(proc.get("reading_layout", False)); opt_col2.addWidget(self._toggle_row("阅读版排版", self.sw_reading))
         cfg_row.addLayout(opt_col2)
         cfg_row.addStretch(1)
         c2.addLayout(cfg_row)
@@ -589,14 +596,42 @@ class MainWindow(QWidget):
         cl.addWidget(self.rule_scroll, 1)
 
         # 白名单
+        proc = self.cfg.get("processing", {})
         wl_row = QHBoxLayout()
-        wl_row.addWidget(QLabel("专名白名单（逗号分隔，命中 text 跳过清洗）"))
+        wl_row.addWidget(QLabel("专名白名单（逗号分隔，命中则跳过清洗与改写）"))
         wl_row.addStretch(1)
         cl.addLayout(wl_row)
         self.whitelist_edit = QLineEdit()
         self.whitelist_edit.setPlaceholderText("例如：林黛玉,贾宝玉,逍遥派,九阴真经")
-        self.whitelist_edit.setText(",".join(self.cfg.get("processing", {}).get("whitelist", [])))
+        self.whitelist_edit.setText(",".join(proc.get("whitelist", [])))
         cl.addWidget(self.whitelist_edit)
+
+        # 黑名单
+        bl_row = QHBoxLayout()
+        bl_row.addWidget(QLabel("黑名单词条（逗号分隔，直接从正文删除）"))
+        bl_row.addStretch(1)
+        cl.addLayout(bl_row)
+        self.blacklist_edit = QLineEdit()
+        self.blacklist_edit.setPlaceholderText("例如：本书首发,首发于,评论有奖")
+        self.blacklist_edit.setText(",".join(proc.get("blacklist", [])))
+        cl.addWidget(self.blacklist_edit)
+
+        # 自定义正则规则
+        cr_row = QHBoxLayout()
+        cr_row.addWidget(QLabel("自定义正则规则（每行一条：正则 => 替换文本，替换可留空）"))
+        cr_row.addStretch(1)
+        cl.addLayout(cr_row)
+        self.custom_rules_edit = QPlainTextEdit()
+        self.custom_rules_edit.setPlaceholderText(
+            "例如：\n本章首发于.*?\\n? => \nPS[:：].* => \n(\\d{4})年(\\d{1,2})月 => \\1-\\2月")
+        self.custom_rules_edit.setFixedHeight(78)
+        self.custom_rules_edit.setStyleSheet("QPlainTextEdit { background: transparent; }")
+        cr_lines = []
+        for r in proc.get("custom_rules", []):
+            if r.get("pattern"):
+                cr_lines.append(f"{r.get('pattern', '')} => {r.get('replacement', '')}")
+        self.custom_rules_edit.setPlainText("\n".join(cr_lines))
+        cl.addWidget(self.custom_rules_edit)
 
         lay.addWidget(card, 1)
         self._build_rule_toggles()
@@ -615,7 +650,9 @@ class MainWindow(QWidget):
             ("format", "排版标点"), ("language", "语言规范"),
         ]
         self.rule_switches = {}
-        rules = RuleSet(self.cfg.get("processing", {}).get("template", "webnovel"))
+        proc = self.cfg.get("processing", {})
+        rules = RuleSet(proc.get("template", "webnovel"))
+        overrides = proc.get("rule_overrides", {})
         for cat, cat_name in cats:
             self.rule_layout.addWidget(SectionHeading(f"—— {cat_name} ——"))
             specs = [r for r in DEFAULT_RULES if r.category == cat]
@@ -624,21 +661,25 @@ class MainWindow(QWidget):
                 row = QHBoxLayout()
                 row.setSpacing(20)
                 for spec in specs[i:i + 2]:
-                    sw = ToggleSwitch(rules.is_enabled(spec.id))
+                    sw = ToggleSwitch(overrides.get(spec.id, rules.is_enabled(spec.id)))
                     self.rule_switches[spec.id] = sw
                     row.addWidget(self._toggle_row(spec.name, sw))
                 row.addStretch(1)
                 self.rule_layout.addLayout(row)
 
     def _reset_rules(self):
+        self.cfg.setdefault("processing", {})["rule_overrides"] = {}
+        save_config(self.cfg)
         self._build_rule_toggles()
         Toast(self, "已恢复模板默认规则", "success").pop(self)
 
     def _on_template_changed(self):
         key = self.tpl_combo.currentData()
-        self.cfg["processing"]["template"] = key
-        self._build_rule_toggles()
+        proc = self.cfg.setdefault("processing", {})
+        proc["template"] = key
+        proc["rule_overrides"] = {}
         save_config(self.cfg)
+        self._build_rule_toggles()
 
     # ---------- 页面3：批量处理 ----------
     def _build_batch_page(self):
@@ -898,28 +939,74 @@ class MainWindow(QWidget):
 
     def _collect_options(self):
         proc = self.cfg.get("processing", {})
-        fmt = self.fmt_combo.currentData()
+        fmts = [k for k, sw in getattr(self, "fmt_switches", {}).items() if sw.is_checked()]
+        if not fmts:
+            fmts = ["txt"]
         return {
             "template": self.tpl_combo.currentData(),
-            "output_formats": [fmt],
+            "output_formats": fmts,
             "save_original": self.sw_original.is_checked(),
             "save_diff": self.sw_diff.is_checked(),
             "save_report": self.sw_report.is_checked(),
             "save_extracted": self.sw_extracted.is_checked(),
             "with_toc": self.sw_toc.is_checked(),
-            "reading_layout": False,
+            "reading_layout": self.sw_reading.is_checked(),
+            "dry_run": self.sw_dry.is_checked(),
             "use_ocr": self.sw_ocr.is_checked(),
             "scene_style": proc.get("scene_style", "star"),
             "output_dir": OUTPUT_DIR,
             "whitelist": [w.strip() for w in self.whitelist_edit.text().split(",") if w.strip()],
-            "blacklist": proc.get("blacklist", []),
-            "rule_overrides": proc.get("rule_overrides", {}),
+            "blacklist": [w.strip() for w in self.blacklist_edit.text().split(",") if w.strip()],
+            "custom_rules": self._parse_custom_rules(),
+            "rule_overrides": self._collect_rule_overrides(),
         }
+
+    def _collect_rule_overrides(self):
+        """只保存与模板默认值不同的开关，作为 rule_overrides 持久化。"""
+        proc = self.cfg.get("processing", {})
+        try:
+            defaults = {r.id: r.enabled for r in RuleSet(proc.get("template", "webnovel")).get_rules()}
+        except Exception:
+            defaults = {}
+        out = {}
+        for rid, sw in getattr(self, "rule_switches", {}).items():
+            checked = sw.is_checked()
+            if defaults.get(rid) != checked:
+                out[rid] = checked
+        return out
+
+    def _parse_custom_rules(self):
+        """解析自定义正则编辑框：每行 `正则 => 替换文本`。"""
+        rules = []
+        text = getattr(self, "custom_rules_edit", None)
+        if text is None:
+            return rules
+        idx = 0
+        for raw in text.toPlainText().splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or line.startswith("//"):
+                continue
+            if "=>" in line:
+                pattern, repl = line.split("=>", 1)
+            else:
+                pattern, repl = line, ""
+            pattern = pattern.strip()
+            repl = repl.strip()
+            if not pattern:
+                continue
+            try:
+                re.compile(pattern)
+            except re.error:
+                continue
+            idx += 1
+            rules.append({"name": f"custom_{idx}", "pattern": pattern,
+                          "replacement": repl, "enabled": True})
+        return rules
 
     def _build_ruleset(self, options):
         rules = RuleSet(options["template"], options.get("rule_overrides"),
                         options.get("custom_rules"), options["whitelist"], options["blacklist"])
-        # 应用规则页的开关
+        # 应用规则页的开关（含未保存进 overrides 的当前状态）
         for rid, sw in getattr(self, "rule_switches", {}).items():
             spec = next((s for s in rules.get_rules() if s.id == rid), None)
             if spec:
@@ -933,13 +1020,15 @@ class MainWindow(QWidget):
         mode = self.mode_seg.current
         options = self._collect_options()
         rules = self._build_ruleset(options)
-        # 保存配置
+        # 保存配置（含规则覆盖、黑名单、自定义规则与新增选项）
         self.cfg["processing"].update({
             "template": options["template"], "output_formats": options["output_formats"],
             "save_original": options["save_original"], "save_diff": options["save_diff"],
             "save_report": options["save_report"], "save_extracted": options["save_extracted"],
             "with_toc": options["with_toc"], "use_ocr": options["use_ocr"],
-            "whitelist": options["whitelist"],
+            "reading_layout": options["reading_layout"], "dry_run": options["dry_run"],
+            "whitelist": options["whitelist"], "blacklist": options["blacklist"],
+            "custom_rules": options["custom_rules"], "rule_overrides": options["rule_overrides"],
         })
         save_config(self.cfg)
 
@@ -984,7 +1073,8 @@ class MainWindow(QWidget):
                 f"完成 · 命中 {len(r.hits)} 处 · 评分 {r.quality.score}")
         else:
             outputs = r.output_path
-            lines = [f"✓ 处理完成：{os.path.basename(r.source_path)}",
+            head = "✓ 干跑完成（仅生成报告）：" if r.dry_run else "✓ 处理完成："
+            lines = [f"{head}{os.path.basename(r.source_path)}",
                      f"  格式 {r.source_format} · 编码 {r.encoding} · 耗时 {r.duration_ms}ms",
                      f"  章节 {len(doc.chapters)} · 命中规则 {len(r.hits)} 处 · 质量评分 {r.quality.score}",
                      f"  输出到：{outputs}", ""]
@@ -1033,7 +1123,16 @@ class MainWindow(QWidget):
             return
         options = self._collect_options()
         rules = self._build_ruleset(options)
-        self.cfg["processing"]["max_workers"] = self.workers_spin.value()
+        self.cfg["processing"].update({
+            "template": options["template"], "output_formats": options["output_formats"],
+            "save_original": options["save_original"], "save_diff": options["save_diff"],
+            "save_report": options["save_report"], "save_extracted": options["save_extracted"],
+            "with_toc": options["with_toc"], "use_ocr": options["use_ocr"],
+            "reading_layout": options["reading_layout"], "dry_run": options["dry_run"],
+            "whitelist": options["whitelist"], "blacklist": options["blacklist"],
+            "custom_rules": options["custom_rules"], "rule_overrides": options["rule_overrides"],
+            "max_workers": self.workers_spin.value(),
+        })
         save_config(self.cfg)
         self.batch_worker = BatchWorker(
             d, options, rules.to_dict(), self.workers_spin.value(),
@@ -1102,6 +1201,22 @@ def run_selftest() -> int:
                         "use_ocr": False, "template": "webnovel"}).process_text(text, "自检")
         lines.append(f"[核心处理] OK 章节={len(doc.chapters)} 命中={len(doc.report.hits)} "
                      f"评分={doc.report.quality.score}")
+        # 新功能回归：自定义规则 / 黑名单 / 词组纠错 / 错别字
+        doc2 = Pipeline({
+            "output_formats": [], "save_report": False, "use_ocr": False,
+            "template": "webnovel",
+            "rule_overrides": {"ocr_char": True, "grammar": True},
+            "custom_rules": [{"name": "c1", "pattern": "【.*?】", "replacement": "",
+                              "enabled": True}],
+            "blacklist": ["坏词"],
+        }).process_text("【广告】他自已知道，时侯不早，坏词，再接再励。", "自检2")
+        t2 = doc2.full_text()
+        if ("【广告】" not in t2 and "坏词" not in t2 and "自己" in t2
+                and "时候" in t2 and "再接再厉" in t2):
+            lines.append("[功能回归] OK 自定义规则/黑名单/词组纠错")
+        else:
+            lines.append(f"[功能回归] FAIL 输出={t2!r}")
+            code = 1
     except Exception as e:
         lines.append(f"[核心处理] FAIL {e!r}")
         code = 1

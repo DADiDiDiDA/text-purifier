@@ -87,12 +87,19 @@ class BatchProcessor:
     def __init__(self, processor: Callable[[BatchTask], str],
                  max_workers: int = 4,
                  state_path: Optional[str] = None,
-                 log_path: Optional[str] = None):
+                 log_path: Optional[str] = None,
+                 source_dir: Optional[str] = None):
         self.processor = processor
         self.max_workers = max(1, max_workers)
         self.state_path = state_path
         self.log_path = log_path
+        self.source_dir = source_dir or ""
         self.state = BatchState.load(state_path) if state_path else BatchState()
+        # 切换书库目录时丢弃旧的断点状态，避免把别的书库的完成记录当成本书库
+        if self.source_dir and self.state.source_dir and self.state.source_dir != self.source_dir:
+            self.state = BatchState(source_dir=self.source_dir)
+        elif self.source_dir:
+            self.state.source_dir = self.source_dir
         self._lock = threading.Lock()
         self._cancelled = False
 
@@ -106,22 +113,38 @@ class BatchProcessor:
             with open(self.log_path, "a", encoding="utf-8") as f:
                 f.write(msg + "\n")
 
+    def _unchanged_done(self, t: BatchTask) -> bool:
+        """断点续跑：仅当状态为 done 且文件 mtime/size 未变化时跳过。"""
+        rec = self.state.tasks.get(t.path)
+        if not rec or rec.get("status") != "done":
+            return False
+        try:
+            st = os.stat(t.path)
+        except OSError:
+            return False
+        return rec.get("mtime") == st.st_mtime and rec.get("size") == st.st_size
+
     def run(self, tasks: List[BatchTask], resume: bool = False,
             progress: Optional[Callable[[int, int, str], None]] = None) -> Dict[str, BatchTask]:
         """执行批量任务。返回 {路径: 任务}。"""
         self._cancelled = False
         pending = list(tasks)
         if resume:
-            pending = [t for t in tasks
-                       if self.state.tasks.get(t.path, {}).get("status") != "done"]
+            pending = []
+            for t in tasks:
+                if self._unchanged_done(t):
+                    t.status = "done"
+                else:
+                    pending.append(t)
 
         results = {t.path: t for t in tasks}
         total = len(pending)
         done = 0
         self._log(f"=== 批量开始 {total} 个任务 ===")
 
-        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
-            futures = {executor.submit(self._safe_process, t): t for t in pending}
+        executor = ThreadPoolExecutor(max_workers=self.max_workers)
+        futures = {executor.submit(self._safe_process, t): t for t in pending}
+        try:
             for fut in as_completed(futures):
                 if self._cancelled:
                     break
@@ -133,10 +156,16 @@ class BatchProcessor:
                 t.output = output
                 t.error = error
                 t.status = "failed" if error else "done"
+                try:
+                    st = os.stat(t.path)
+                    mtime, size = st.st_mtime, st.st_size
+                except OSError:
+                    mtime, size = 0, 0
                 with self._lock:
                     self.state.tasks[t.path] = {
                         "status": t.status, "output": output,
                         "error": error, "rel_path": t.rel_path,
+                        "mtime": mtime, "size": size,
                     }
                     if self.state_path:
                         self.state.save(self.state_path)
@@ -144,6 +173,14 @@ class BatchProcessor:
                 self._log(f"[{t.status}] {t.rel_path}" + (f" - {error}" if error else ""))
                 if progress:
                     progress(done, total, t.rel_path)
+        finally:
+            if self._cancelled:
+                for f in futures:
+                    f.cancel()
+                # 不再等待正在执行的任务，避免取消后卡住
+                executor.shutdown(wait=False, cancel_futures=True)
+            else:
+                executor.shutdown(wait=True)
 
         self._log(f"=== 批量结束 成功 {sum(1 for t in results.values() if t.status == 'done')} ===")
         return results

@@ -7,13 +7,15 @@
 
 from __future__ import annotations
 
+import codecs
+import os
 import re
-from typing import Optional, Tuple
+from typing import Iterator, Optional, Tuple
 
 # 候选编码（按优先级）。BOM 已在 detect_bom 单独处理，这里不再列 utf-8-sig。
 # GB18030 是 GBK 超集，放在 GBK 之前作为中文兜底。
 CANDIDATES = ["utf-8", "utf-16", "utf-16-le", "utf-16-be",
-              "gb18030", "gbk", "big5"]
+              "gbk", "gb18030", "big5"]
 
 # 常见中文字符用于打分（覆盖高频字，判定解码结果是否"像中文"）
 _COMMON_CN = set("的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品活场车进行日期”）")
@@ -96,6 +98,9 @@ def detect_encoding(data: bytes) -> Tuple[str, str]:
             external_guess = enc
             if enc in ("utf-8", "ascii", "us-ascii"):
                 external_guess = "utf-8"
+            elif enc in ("gb18030", "gbk"):
+                # 两者都可解码 GBK 文本时优先标为 GBK；真正的 GB18030 字符会用严格解码被选中
+                external_guess = "gbk"
     except Exception:
         pass
 
@@ -133,6 +138,53 @@ def decode_file(path: str) -> Tuple[str, str]:
     with open(path, "rb") as f:
         data = f.read()
     return detect_encoding(data)
+
+
+def detect_file_encoding(path: str, sample_size: int = 262144) -> str:
+    """仅读取文件头部样本检测编码（避免整本读入内存）。"""
+    with open(path, "rb") as f:
+        sample = f.read(sample_size)
+    enc, _ = detect_encoding(sample)
+    return enc
+
+
+def iter_decoded_chunks(path: str, chunk_size: int = 65536
+                        ) -> Iterator[Tuple[str, int, int, str]]:
+    """流式解码文件：逐块产出 (文本块, 已读字节, 总字节, 编码名)。
+
+    先读头部样本检测编码，再用增量解码器按块解码，内存占用只与块大小相关。
+    """
+    enc = detect_file_encoding(path)
+    codec = enc
+    with open(path, "rb") as f:
+        head = f.read(4)
+    # 带 BOM 的 UTF-16-LE/BE 用 utf-16 解码器消费 BOM，避免残留 \ufeff
+    if enc == "utf-16-le" and head.startswith(b"\xff\xfe"):
+        codec = "utf-16"
+    elif enc == "utf-16-be" and head.startswith(b"\xfe\xff"):
+        codec = "utf-16"
+    try:
+        decoder = codecs.getincrementaldecoder(codec)(errors="replace")
+    except LookupError:
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    total = os.path.getsize(path) or 1
+    read = 0
+    first = True
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(chunk_size)
+            if not chunk:
+                break
+            read += len(chunk)
+            text = decoder.decode(chunk)
+            if first:
+                first = False
+                if text.startswith("\ufeff"):
+                    text = text[1:]
+            yield text, read, total, enc
+        tail = decoder.decode(b"", final=True)
+        if tail:
+            yield tail, read, total, enc
 
 
 def normalize_encoding_name(enc: str) -> str:

@@ -98,16 +98,22 @@ def _protected(text: str, whitelist: Set[str]) -> bool:
 
 def clean_document(doc: Document, rules: Optional[List[_Rule]] = None,
                    whitelist: Optional[Set[str]] = None,
+                   custom_rules: Optional[List[tuple]] = None,
+                   blacklist: Optional[List[str]] = None,
                    extract_notes: bool = True,
                    remove_duplicate_lines: bool = True,
                    remove_duplicate_paras: bool = True,
                    mark_only: bool = False) -> List[Hit]:
     """对文档执行噪声剥离。返回命中记录列表。
 
+    custom_rules: [(name, compiled_pattern, replacement, enabled)]，来自规则引擎。
+    blacklist: 需要直接从正文删除的词/短语列表。
     mark_only=True 时只报告、不修改（干跑）。
     """
     whitelist = whitelist or set()
     rules = rules if rules is not None else build_rules()
+    custom_rules = custom_rules or []
+    blacklist = [w for w in (blacklist or []) if w]
     hits: List[Hit] = []
     extracted: Dict[str, List[str]] = {"notes": [], "ads": [], "comments": []}
 
@@ -142,6 +148,44 @@ def clean_document(doc: Document, rules: Optional[List[_Rule]] = None,
                     extracted.setdefault(rule.extract, []).append(original)
                 if not mark_only:
                     cur = cur.replace(original, repl)
+        # 自定义正则规则（按编译顺序应用）
+        for cr in custom_rules:
+            try:
+                name, pattern, repl = cr[0], cr[1], cr[2]
+                enabled = cr[3] if len(cr) > 3 else True
+            except Exception:
+                continue
+            if not enabled:
+                continue
+            try:
+                matches = list(pattern.finditer(cur))
+            except Exception:
+                continue
+            if not matches:
+                continue
+            for m in matches:
+                original = m.group(0)
+                if not original:
+                    continue
+                hits.append(Hit(name, HitAction.REPLACE, bi, m.start(), m.end(),
+                                original, repl, context=cur[max(0, m.start() - 20):m.end() + 20],
+                                line=b.line, page=b.page))
+            if not mark_only:
+                try:
+                    cur = pattern.sub(repl, cur)
+                except Exception:
+                    pass
+        # 黑名单词条：直接删除
+        for word in blacklist:
+            if word in cur:
+                cnt = cur.count(word)
+                hits.append(Hit("blacklist", HitAction.REMOVE, bi, 0, 0, word, "",
+                                context=f"删除 {cnt} 处: 「{word}」", line=b.line, page=b.page))
+                if not mark_only:
+                    cur = cur.replace(word, "")
+                else:
+                    # 干跑：记录一次就够，不重复统计
+                    pass
         if cur != text or mark_only:
             new_blocks.append(b.clone(text=cur))
         else:
