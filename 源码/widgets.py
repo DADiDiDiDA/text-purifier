@@ -14,7 +14,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetrics, QLinearGradient, QPainte
 from PySide6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
                                QPushButton, QSizePolicy, QVBoxLayout, QWidget)
 
-from theme import THEME, card_color, glyph_font, qc, rgba, btn_radius
+from theme import (THEME, card_color, glyph_font, qc, rgba, btn_radius, UI_FONT_FAMILIES)
 
 
 class Card(QFrame):
@@ -122,7 +122,7 @@ class NavButton(QWidget):
             bg = rgba(p.accent, 0.16 if p.dark else 0.12)
             self.setStyleSheet(f"""
                 QWidget#navbtn {{ background: {bg}; border-radius: 10px; }}
-                QLabel#navtext {{ color: {p.accent}; font-weight: 600; font-size: 13px; }}
+                QLabel#navtext {{ color: {p.accent}; font-weight: 600; font-size: 14px; }}
             """)
             self.icon_label.setStyleSheet(f"color: {p.accent};")
         else:
@@ -130,7 +130,7 @@ class NavButton(QWidget):
             col = p.text if self._hover else p.text_dim
             self.setStyleSheet(f"""
                 QWidget#navbtn {{ background: {bg}; border-radius: 10px; }}
-                QLabel#navtext {{ color: {col}; font-size: 13px; }}
+                QLabel#navtext {{ color: {col}; font-size: 14px; }}
             """)
             self.icon_label.setStyleSheet(f"color: {col};")
 
@@ -257,7 +257,8 @@ class SegmentedControl(QFrame):
             b.clicked.connect(lambda _=False, idx=i: self.set_current(idx))
             lay.addWidget(b)
             self._buttons.append(b)
-        self.setStyleSheet("QFrame { background: transparent; }")
+        self.setObjectName("seg")
+        self.setStyleSheet("QFrame#seg { background: transparent; }")
         self._refresh()
 
     def set_current(self, idx: int, emit: bool = True):
@@ -313,8 +314,8 @@ class StatTile(QWidget):
         p = THEME.p
         c = self._accent or p.text
         self.value_label.setStyleSheet(
-            f"font-size: 26px; font-weight: 700; color: {c};"
-            f"font-family: 'Segoe UI', 'Microsoft YaHei UI'; background: transparent;")
+            f"font-size: 28px; font-weight: 700; color: {c};"
+            f'font-family: "{UI_FONT_FAMILIES[0]}", "{UI_FONT_FAMILIES[1]}"; background: transparent;')
         if self._icon_label is not None:
             self._icon_label.setStyleSheet(
                 f"color: {rgba(self._accent or p.accent, 0.55)}; background: transparent;")
@@ -349,7 +350,7 @@ class Tag(QLabel):
         self.setStyleSheet(f"""
             QLabel {{ background: {rgba(c, 0.15)}; color: {c};
                 border: 1px solid {rgba(c, 0.22)};
-                border-radius: 10px; padding: 3px 9px; font-size: 11px; }}
+                border-radius: 10px; padding: 3px 10px; font-size: 12px; }}
         """)
 
 
@@ -371,7 +372,7 @@ class StatusBadge(QLabel):
         self.setStyleSheet(f"""
             QLabel {{ background: {rgba(c, 0.15)}; color: {c};
                 border: 1px solid {rgba(c, 0.28)};
-                border-radius: 10px; padding: 3px 10px; font-size: 11px; font-weight: 600; }}
+                border-radius: 10px; padding: 3px 11px; font-size: 12px; font-weight: 600; }}
         """)
 
 
@@ -456,13 +457,19 @@ class ScoreRing(QWidget):
         painter.setPen(pen)
         painter.drawArc(rect, 90 * 16, span)
         # 中心文字
+        num_font = QFont()
+        num_font.setFamilies(UI_FONT_FAMILIES)
+        num_font.setPixelSize(26)
+        num_font.setBold(True)
         painter.setPen(qc(p.text))
-        f = QFont("Segoe UI", 20, QFont.Bold)
-        painter.setFont(f)
+        painter.setFont(num_font)
         painter.drawText(rect, Qt.AlignCenter, str(int(self._value)))
+        cap_font = QFont()
+        cap_font.setFamilies(UI_FONT_FAMILIES)
+        cap_font.setPixelSize(12)
         painter.setPen(qc(p.text_muted))
-        painter.setFont(QFont("Microsoft YaHei UI", 9))
-        painter.drawText(QRectF(0, self.height() * 0.68, self.width(), 18), Qt.AlignCenter, "质量分")
+        painter.setFont(cap_font)
+        painter.drawText(QRectF(0, self.height() * 0.66, self.width(), 20), Qt.AlignCenter, "质量分")
 
 
 class EmptyState(QWidget):
@@ -478,7 +485,7 @@ class EmptyState(QWidget):
         ic.setAlignment(Qt.AlignCenter)
         lay.addWidget(ic)
         t = QLabel(title)
-        t.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {THEME.p.text_dim};")
+        t.setStyleSheet(f"font-size: 16px; font-weight: 600; color: {THEME.p.text_dim};")
         t.setAlignment(Qt.AlignCenter)
         lay.addWidget(t)
         if hint:
@@ -489,35 +496,45 @@ class EmptyState(QWidget):
 
 
 class Toast(QWidget):
-    """轻量提示条：带状态色左边条。"""
-    def __init__(self, parent, message: str, kind: str = "info", duration: int = 2600):
+    """轻量提示条：窗口内浮层（不再新建透明顶层窗口，文字可走 ClearType）。"""
+    def __init__(self, parent, message: str, kind: str = "info", duration: int = 2400):
         super().__init__(parent)
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setObjectName("toast")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         p = THEME.p
         color = {"info": p.accent, "success": p.success, "warning": p.warning,
                  "danger": p.danger}.get(kind, p.accent)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 11, 16, 11)
+        lay.setContentsMargins(14, 10, 18, 10)
         lay.setSpacing(10)
         bar = QLabel()
+        bar.setObjectName("toastbar")
         bar.setFixedSize(3, 16)
-        bar.setStyleSheet(f"background: {color}; border-radius: 2px;")
         lay.addWidget(bar)
         lbl = QLabel(message)
-        lbl.setStyleSheet(f"color: {p.text}; font-size: 13px;")
+        lbl.setObjectName("toastmsg")
         lay.addWidget(lbl)
         self.setStyleSheet(f"""
-            QWidget {{ background: {p.surface().name()}; border: 1px solid {rgba(color, 0.35)};
-                border-radius: 11px; }}
+            QWidget#toast {{ background: {p.surface().name()};
+                border: 1px solid {rgba(color, 0.38)}; border-radius: 11px; }}
+            QLabel#toastbar {{ background: {color}; border-radius: 2px; }}
+            QLabel#toastmsg {{ color: {p.text}; font-size: 13px; background: transparent; }}
         """)
         self.adjustSize()
-        QTimer.singleShot(duration, self.close)
+        self.hide()
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self.hide)
+        self._timer.start(duration)
 
     def pop(self, parent_widget):
-        """在父窗口顶部居中显示。"""
-        gp = parent_widget.mapToGlobal(parent_widget.rect().topLeft())
-        self.move(gp.x() + (parent_widget.width() - self.width()) // 2, gp.y() + 52)
+        """在父窗口顶部居中显示（作为子浮层，随窗口移动/裁剪）。"""
+        if parent_widget is None:
+            return
+        self.adjustSize()
+        x = max(8, (parent_widget.width() - self.width()) // 2)
+        self.move(x, 60)
         self.show()
         self.raise_()
 

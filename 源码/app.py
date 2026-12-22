@@ -30,15 +30,16 @@ from core.models import BlockKind
 from core.parsers import SUPPORTED
 from core.rules import SCENE_TEMPLATES, RuleSet
 from theme import (THEME, build_qss, glyph_font, icon_font_family, GLYPH, qc, rgba,
-                   btn_radius, PRESET_ORDER, PRESET_LABELS, PRESET_HINTS)
+                   btn_radius, PRESET_ORDER, PRESET_LABELS, PRESET_HINTS, UI_FONT_FAMILIES)
 from backdrop import BACKDROP, paint_glass
 from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl, StatTile, Tag,
                      Toast, SectionHeading, Divider, StatusBadge, ProgressBar,
                      ScoreRing, EmptyState)
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 
 APP_NAME = "文本净化器"
+APP_USER_MODEL_ID = "TextPurifier.Desktop.1"
 CONFIG_DIR = "config"
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 OUTPUT_DIR = "输出"
@@ -49,6 +50,38 @@ def resource_path(rel: str) -> str:
     if hasattr(sys, "_MEIPASS"):
         return os.path.join(sys._MEIPASS, rel)
     return os.path.abspath(rel)
+
+
+def make_vdivider() -> QFrame:
+    """纵向分隔线：用于横向排列的配置分组之间（1px 竖线，随行高拉伸）。"""
+    f = QFrame()
+    f.setObjectName("vdivider")
+    f.setFixedWidth(1)
+    f.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Expanding)
+    return f
+
+
+def app_icon() -> QIcon:
+    """应用图标：优先多尺寸 ICO（任务栏/Alt-Tab 各尺寸都清晰），退回 PNG。"""
+    icon = QIcon()
+    for rel in ("assets/icon.ico", "assets/icon.png"):
+        path = resource_path(rel)
+        if os.path.exists(path):
+            icon.addFile(path)
+    return icon
+
+
+def icon_pixmap(px_size: int) -> QPixmap:
+    """按屏幕 DPR 生成图标位图，避免 QLabel 直接缩放导致发虚。"""
+    pm = QPixmap(resource_path("assets/icon.png"))
+    if pm.isNull():
+        return pm
+    screen = QGuiApplication.primaryScreen()
+    dpr = screen.devicePixelRatio() if screen is not None else 1.0
+    target = max(1, int(round(px_size * dpr)))
+    scaled = pm.scaled(target, target, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    scaled.setDevicePixelRatio(dpr)
+    return scaled
 
 
 def app_root() -> str:
@@ -75,33 +108,20 @@ CONFIG_PATH = os.path.join(ROOT, CONFIG_PATH)
 OUTPUT_DIR = os.path.join(ROOT, OUTPUT_DIR)
 
 
-# ------------------------------------------------------------------ 亚克力模糊
+# ------------------------------------------------------------------ 窗口圆角
 
-class ACCENT_POLICY(ctypes.Structure):
-    _fields_ = [("AccentState", ctypes.c_int), ("AccentFlags", ctypes.c_int),
-                ("GradientColor", ctypes.c_uint), ("AnimationId", ctypes.c_int)]
+def set_rounded_corners(hwnd, enabled: bool = True):
+    """Win11 原生圆角（DWM）：窗口必须是不透明的，文字才能走 ClearType 亚像素渲染。
 
-
-class WINDOWCOMPOSITIONATTRIBDATA(ctypes.Structure):
-    _fields_ = [("Attribute", ctypes.c_int), ("Data", ctypes.c_void_p), ("SizeOfData", ctypes.c_size_t)]
-
-
-def apply_acrylic(hwnd, enabled, tint_hex="#15171C", alpha=0xB4):
+    旧实现用 WA_TranslucentBackground + WS_EX_LAYERED + SWCA 亚克力，透明表面上
+    Qt 只能做灰度抗锯齿，125% 缩放下文字发虚。现在背景由 backdrop 自绘为不透明
+    图层，圆角交给 DWM，清晰度与玻璃观感兼得。Win10 无此属性时静默忽略。
+    """
     try:
-        c = QColor(tint_hex)
-        abgr = (alpha << 24) | (c.blue() << 16) | (c.green() << 8) | c.red()
-        accent = ACCENT_POLICY(3 if enabled else 1, 0, abgr, 0)
-        data = WINDOWCOMPOSITIONATTRIBDATA(19, ctypes.cast(ctypes.pointer(accent), ctypes.c_void_p),
-                                           ctypes.sizeof(accent))
-        ctypes.windll.user32.SetWindowCompositionAttribute(int(hwnd), ctypes.byref(data))
-        return True
-    except Exception:
-        return False
-
-
-def set_rounded_corners(hwnd):
-    try:
-        ctypes.windll.user32.SetWindowLongW(int(hwnd), -20, 0x00080000 | 0x00040000)
+        DWMWA_WINDOW_CORNER_PREFERENCE = 33
+        val = ctypes.c_int(2 if enabled else 1)  # DWMWCP_ROUND / DWMWCP_DONOTROUND
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(
+            int(hwnd), DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(val), ctypes.sizeof(val))
     except Exception:
         pass
 
@@ -229,7 +249,7 @@ class BatchWorker(QThread):
 class WinBtn(QPushButton):
     def __init__(self, glyph, parent=None, kind="normal"):
         super().__init__(glyph, parent)
-        self.setFont(glyph_font(11))
+        self.setFont(glyph_font(12))
         self.setFixedSize(40, 32)
         self.setCursor(Qt.ArrowCursor)
         self._kind = kind
@@ -248,7 +268,10 @@ class WinBtn(QPushButton):
         radius = 0 if self._kind == "close" else 6
         self.setStyleSheet(
             f'QPushButton#winbtn {{ background: {bg}; color: {fg}; border-radius: {radius}px; '
-            f'font-family: "{icon_font_family()}"; font-size: 11px; }}')
+            f'font-family: "{icon_font_family()}"; font-size: 12px; }}')
+
+    def refresh_theme(self):
+        self._apply_style()
 
     def enterEvent(self, e):
         self._apply_style(True)
@@ -272,12 +295,16 @@ class MainWindow(QWidget):
         self._drag_pos = None
 
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
-        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        # 关键：不使用 WA_TranslucentBackground。不透明表面才能启用 ClearType 亚像素
+        # 渲染（透明分层窗口下 Qt 只能灰度抗锯齿，文字在 125% 缩放时明显发虚）。
+        # 玻璃背景由 backdrop 自绘成不透明图层，圆角由 DWM 原生提供。
+        self.setAttribute(Qt.WA_OpaquePaintEvent, True)
         w = cfg.get("geometry", {}).get("width", 1180)
         h = cfg.get("geometry", {}).get("height", 780)
         self.resize(w, h)
         self.setMinimumSize(980, 640)
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
+        self.setWindowIcon(app_icon())
 
         # 应用主题
         t = cfg.get("theme", {})
@@ -291,26 +318,25 @@ class MainWindow(QWidget):
 
     # ---------- 窗口效果 ----------
     def _apply_window_effect(self):
-        hwnd = int(self.winId())
-        set_rounded_corners(hwnd)
-        apply_acrylic(hwnd, THEME.blur_active, THEME.p.bg, 0xB4)
+        set_rounded_corners(int(self.winId()), True)
 
     def paintEvent(self, event):
         p = THEME.p
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()), 16, 16)
-        painter.setClipPath(path)
+        painter.fillRect(self.rect(), qc(p.bg))
         pm = BACKDROP.render(p, self.size(), self.pos(), THEME.blur_active)
         painter.drawPixmap(0, 0, pm)
         # 渐变蒙层
         g = QLinearGradient(0, 0, self.width(), self.height())
         g.setColorAt(0, qc(p.accent, 0.06 if p.dark else 0.04))
         g.setColorAt(1, qc(p.accent, 0))
-        painter.fillPath(path, g)
-        painter.setPen(QPen(qc(p.border, p.border_alpha), 1))
-        painter.drawPath(path)
+        painter.fillRect(self.rect(), g)
+        # 外侧细描边：DWM 圆角半径约 8 设备像素，这里用略小的圆角让描边完整落在裁剪区内
+        if not self.isMaximized():
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(QPen(qc(p.border, min(0.36, p.border_alpha * 1.7)), 1))
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton and e.position().y() < 44:
@@ -338,26 +364,25 @@ class MainWindow(QWidget):
         sidebar = QWidget()
         sidebar.setFixedWidth(216)
         sidebar.setObjectName("sidebar")
+        sidebar.setAttribute(Qt.WA_StyledBackground, True)
         sl = QVBoxLayout(sidebar)
         sl.setContentsMargins(12, 16, 12, 14)
         sl.setSpacing(4)
 
-        # 品牌区：图标徽标 + 名称 + 副标题
+        # 品牌区：应用图标 + 名称 + 副标题
         brand_row = QHBoxLayout()
         brand_row.setContentsMargins(6, 0, 6, 0)
         brand_row.setSpacing(11)
-        logo = QLabel(GLYPH.get("brush", ""))
-        logo.setFont(glyph_font(20))
+        logo = QLabel()
         logo.setFixedSize(38, 38)
         logo.setAlignment(Qt.AlignCenter)
-        logo.setStyleSheet(
-            f"background: {rgba(p.accent, 0.20)}; color: {p.accent}; "
-            f"border: 1px solid {rgba(p.accent, 0.28)}; border-radius: 11px;")
+        logo.setObjectName("tp-logo")
+        logo.setStyleSheet("QLabel#tp-logo { background: transparent; border: none; }")
+        logo.setPixmap(icon_pixmap(36))
         brand_row.addWidget(logo)
         brand_col = QVBoxLayout()
         brand_col.setSpacing(1)
         brand_name = QLabel(APP_NAME)
-        brand_name.setFont(QFont("Microsoft YaHei UI", 15, QFont.Bold))
         brand_name.setObjectName("tp-brand")
         brand_sub = QLabel("TEXT PURIFIER")
         brand_sub.setObjectName("tp-brandsub")
@@ -568,10 +593,11 @@ class MainWindow(QWidget):
         self.tpl_hint.setWordWrap(True)
         self.tpl_hint.setObjectName("tp-hint")
         tpl_box.addWidget(self.tpl_hint)
+        tpl_box.addStretch(1)
         cfg_row.addLayout(tpl_box, 1)
 
         # 分隔线
-        cfg_row.addWidget(Divider())
+        cfg_row.addWidget(make_vdivider())
 
         # 第二组：输出格式
         fmt_box = QVBoxLayout()
@@ -586,9 +612,10 @@ class MainWindow(QWidget):
             sw = ToggleSwitch(key in selected_fmts)
             self.fmt_switches[key] = sw
             fmt_box.addWidget(self._toggle_row(label, sw))
+        fmt_box.addStretch(1)
         cfg_row.addLayout(fmt_box, 1)
 
-        cfg_row.addWidget(Divider())
+        cfg_row.addWidget(make_vdivider())
 
         # 第三组：处理选项
         opt_box = QVBoxLayout()
@@ -600,6 +627,7 @@ class MainWindow(QWidget):
         self.sw_report = ToggleSwitch(proc.get("save_report", True)); opt_box.addWidget(self._toggle_row("处理报告", self.sw_report))
         self.sw_ocr = ToggleSwitch(proc.get("use_ocr", True)); opt_box.addWidget(self._toggle_row("OCR 扫描件", self.sw_ocr))
         self.sw_dry = ToggleSwitch(proc.get("dry_run", False)); opt_box.addWidget(self._toggle_row("干跑（只报告）", self.sw_dry))
+        opt_box.addStretch(1)
         cfg_row.addLayout(opt_box, 1)
 
         # 第四组：输出选项
@@ -612,6 +640,7 @@ class MainWindow(QWidget):
         self.sw_diff = ToggleSwitch(proc.get("save_diff", False)); opt2_box.addWidget(self._toggle_row("差异版", self.sw_diff))
         self.sw_extracted = ToggleSwitch(proc.get("save_extracted", True)); opt2_box.addWidget(self._toggle_row("提取作者话/广告", self.sw_extracted))
         self.sw_reading = ToggleSwitch(proc.get("reading_layout", False)); opt2_box.addWidget(self._toggle_row("阅读版排版", self.sw_reading))
+        opt2_box.addStretch(1)
         cfg_row.addLayout(opt2_box, 1)
         c2.addLayout(cfg_row)
         lay.addWidget(card2)
@@ -791,13 +820,10 @@ class MainWindow(QWidget):
             ic.setObjectName("tp-accent-ico")
             head.addWidget(ic)
             cat_lbl = QLabel(cat_name)
-            cat_lbl.setStyleSheet(
-                f"color: {THEME.p.text}; font-size: 12px; font-weight: 600;")
+            cat_lbl.setObjectName("tp-cat")
             head.addWidget(cat_lbl)
             badge = QLabel(str(len(specs)))
-            badge.setStyleSheet(
-                f"color: {THEME.p.text_muted}; font-size: 10px; "
-                f"background: {rgba(THEME.p.text, 0.07)}; border-radius: 8px; padding: 1px 7px;")
+            badge.setObjectName("tp-count-badge")
             head.addWidget(badge)
             head.addStretch(1)
             self.rule_layout.addLayout(head)
@@ -1171,12 +1197,20 @@ class MainWindow(QWidget):
         c3.setContentsMargins(20, 16, 20, 18)
         c3.setSpacing(8)
         c3.addWidget(SectionHeading("关于", accent=True))
+        about_row = QHBoxLayout()
+        about_row.setSpacing(14)
+        about_ico = QLabel()
+        about_ico.setFixedSize(56, 56)
+        about_ico.setPixmap(icon_pixmap(56))
+        about_ico.setStyleSheet("background: transparent;")
+        about_row.addWidget(about_ico, 0, Qt.AlignTop)
         about = QLabel(f"{APP_NAME}  v{APP_VERSION}\n"
                        "多格式文本净化 · 小说去广告去水印 · 章节整理 · 排版规范化\n"
                        "玻璃风格 UI 参考 DailyChecker，全部处理在本地离线完成。")
         about.setWordWrap(True)
         about.setObjectName("tp-about")
-        c3.addWidget(about)
+        about_row.addWidget(about, 1)
+        c3.addLayout(about_row)
         hl.addWidget(card3)
         hl.addStretch(1)
 
@@ -1602,11 +1636,31 @@ def run_selftest() -> int:
     return code
 
 
+def _setup_default_font(app):
+    """全局基准字体：拉丁优先 Segoe UI、中文回退微软雅黑 UI。
+
+    显式开启 Full Hinting，让 125% / 150% 缩放下的小字号中文笔画对齐像素，
+    与 ClearType 亚像素渲染配合得到锐利的字形。
+    """
+    f = QFont()
+    f.setFamilies(UI_FONT_FAMILIES)
+    f.setPixelSize(13)
+    f.setHintingPreference(QFont.HintingPreference.PreferFullHinting)
+    app.setFont(f)
+
+
 def main():
     if "--selftest" in sys.argv:
         sys.exit(run_selftest())
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+        except Exception:
+            pass
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    app.setWindowIcon(app_icon())
+    _setup_default_font(app)
     cfg = load_config()
     # 系统明暗检测
     try:

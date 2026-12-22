@@ -42,8 +42,8 @@ hiddenimports += [
     "core.quality", "core.exporters", "core.ocr_engine", "core.batch", "core.pipeline",
 ]
 
-# 图标与配置模板
-datas += [("assets/icon.ico", "assets")]
+# 图标资源（ICO 供 exe/任务栏，PNG 供 QIcon 回退）
+datas += [("assets/icon.ico", "assets"), ("assets/icon.png", "assets")]
 
 a = Analysis(
     ["app.py"],

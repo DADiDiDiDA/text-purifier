@@ -157,6 +157,11 @@ PRESET_HINTS = {
     "miuix": "澎湃 OS 风格，分组卡片与胶囊按钮",
 }
 
+# 正文字体栈：拉丁字符走 Segoe UI（字重与 hinting 更规整），中文自动回退到
+# 微软雅黑 UI。顺序不能反：雅黑 UI 自带的拉丁字形在小字号下不如 Segoe UI 清晰。
+UI_FONT_FAMILIES = ["Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI Emoji"]
+UI_FONT_CSS = ", ".join(f'"{x}"' for x in UI_FONT_FAMILIES) + ", sans-serif"
+
 
 # ------------------------------------------------------------------ 当前主题
 
@@ -256,27 +261,33 @@ def build_qss(p: Palette) -> str:
     return f"""
     QWidget {{
         color: {p.text};
-        font-family: "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+        font-family: {UI_FONT_CSS};
     }}
     QLabel {{ background: transparent; }}
+    /* 侧栏：独立着色面板 + 右侧细线，与内容区拉开层次 */
+    QWidget#sidebar {{
+        background: {rgba(p.sidebar, 0.88 if p.dark else 0.80)};
+        border-right: 1px solid {rgba(p.border, 0.12)};
+    }}
 
     /* ---------- 语义化文本角色：主题切换时随全局 QSS 自动更新 ---------- */
-    QLabel#tp-brand {{ color: {p.text}; font-size: 15px; font-weight: 700; }}
-    QLabel#tp-brandsub {{ color: {p.text_muted}; font-size: 9px; letter-spacing: 1px; }}
-    QLabel#tp-navcap {{ color: {p.text_muted}; font-size: 10px; font-weight: 600; padding: 0 12px 5px 12px; }}
-    QLabel#tp-online {{ color: {p.text_dim}; font-size: 11px; }}
-    QLabel#tp-ver {{ color: {p.text_muted}; font-size: 10px; padding-left: 12px; }}
-    QLabel#tp-pagetitle {{ color: {p.text}; font-size: 16px; font-weight: 700; }}
-    QLabel#tp-pagesub {{ color: {p.text_muted}; font-size: 11px; }}
+    QLabel#tp-brand {{ color: {p.text}; font-size: 16px; font-weight: 700; }}
+    QLabel#tp-brandsub {{ color: {p.text_muted}; font-size: 10px; letter-spacing: 1.4px; }}
+    QLabel#tp-navcap {{ color: {p.text_muted}; font-size: 11px; font-weight: 600; padding: 0 12px 6px 12px; }}
+    QLabel#tp-online {{ color: {p.text_dim}; font-size: 12px; }}
+    QLabel#tp-ver {{ color: {p.text_muted}; font-size: 11px; padding-left: 12px; }}
+    QLabel#tp-pagetitle {{ color: {p.text}; font-size: 17px; font-weight: 700; }}
+    QLabel#tp-pagesub {{ color: {p.text_muted}; font-size: 12px; }}
     QLabel#tp-field {{ color: {p.text_dim}; font-size: 12px; font-weight: 600; }}
-    QLabel#tp-hint {{ color: {p.text_muted}; font-size: 11px; }}
-    QLabel#tp-hintsm {{ color: {p.text_muted}; font-size: 10px; }}
+    QLabel#tp-hint {{ color: {p.text_muted}; font-size: 12px; }}
+    QLabel#tp-hintsm {{ color: {p.text_muted}; font-size: 11px; }}
+    QLabel#tp-cat {{ color: {p.text}; font-size: 13px; font-weight: 600; }}
     QLabel#tp-progress {{ color: {p.text_muted}; font-size: 12px; }}
     QLabel#tp-about {{ color: {p.text_dim}; font-size: 12px; line-height: 1.6; }}
     QLabel#tp-muted-ico {{ color: {p.text_muted}; }}
     QLabel#tp-accent-ico {{ color: {p.accent}; }}
     QLabel#tp-success-dot {{ color: {p.success}; font-size: 9px; }}
-    QLabel#tp-count-badge {{ color: {p.text_muted}; font-size: 10px;
+    QLabel#tp-count-badge {{ color: {p.text_muted}; font-size: 11px;
         background: {rgba(p.text, 0.07)}; border-radius: 8px; padding: 1px 7px; }}
 
     QToolTip {{
@@ -299,7 +310,7 @@ def build_qss(p: Palette) -> str:
         font-size: 13px;
         /* 图标字体在前：PUA 码点走 Segoe 图标，中文/英文自动回退到正文体，
            实现「图标 + 文字」混排，且不会再被 setFont 与全局样式互相覆盖 */
-        font-family: "{icon_font_family()}", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+        font-family: "{icon_font_family()}", {UI_FONT_CSS};
     }}
     QPushButton:hover {{ background: {rgba(p.text, 0.07)}; }}
     QPushButton:pressed {{ background: {rgba(p.text, 0.12)}; }}
@@ -514,6 +525,7 @@ def build_qss(p: Palette) -> str:
     QToolButton:pressed {{ background: {rgba(p.text, 0.14)}; }}
     QDialog {{ background: {p.bg}; }}
     QFrame#divider {{ background: {rgba(divider, 0.7)}; border: none; }}
+    QFrame#vdivider {{ background: {rgba(divider, 0.55)}; border: none; }}
     """
 
 
