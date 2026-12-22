@@ -1,0 +1,27 @@
+# 本地产物 / 缓存，不入库
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+*.spec.bak
+
+# 测试脚本（交付前清理）
+_test/
+_smoke_test.py
+_format_test.py
+_e2e_test.py
+_debug.py
+_gui_test.py
+
+# 运行时配置与输出
+config/
+输出/
+*.log
+selftest.log
+corrupt/
+
+# 编辑器
+.vscode/
+.idea/
+*.swp

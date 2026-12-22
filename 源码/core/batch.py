@@ -1,0 +1,156 @@
+# -*- coding: utf-8 -*-
+"""批量处理：整个书库/文件夹扫描、并发、断点续跑、日志审计。"""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional, Set
+
+from .parsers import SUPPORTED
+
+STATE_VERSION = 1
+
+
+@dataclass
+class BatchTask:
+    """单个批处理任务。"""
+    path: str
+    rel_path: str = ""
+    status: str = "pending"         # pending / running / done / failed
+    error: str = ""
+    output: str = ""
+
+
+@dataclass
+class BatchState:
+    """断点续跑状态。"""
+    version: int = STATE_VERSION
+    source_dir: str = ""
+    tasks: Dict[str, Dict] = field(default_factory=dict)
+
+    def save(self, path: str) -> None:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": self.version, "source_dir": self.source_dir,
+                       "tasks": self.tasks}, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+
+    @classmethod
+    def load(cls, path: str) -> "BatchState":
+        if not os.path.exists(path):
+            return cls()
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if d.get("version") != STATE_VERSION:
+                return cls()
+            return cls(version=d["version"], source_dir=d.get("source_dir", ""),
+                       tasks=d.get("tasks", {}))
+        except Exception:
+            return cls()
+
+
+def scan_folder(root: str, recursive: bool = True,
+                exclude: Optional[List[str]] = None) -> List[BatchTask]:
+    """扫描文件夹中的可处理文件。"""
+    exclude = exclude or []
+    tasks: List[BatchTask] = []
+    if os.path.isfile(root):
+        ext = os.path.splitext(root)[1].lower().lstrip(".")
+        if ext in SUPPORTED:
+            tasks.append(BatchTask(root, os.path.basename(root)))
+        return tasks
+    for dirpath, dirnames, filenames in os.walk(root):
+        if not recursive:
+            dirnames[:] = []
+        # 排除目录
+        dirnames[:] = [d for d in dirnames
+                       if d not in exclude and not any(x in dirpath for x in exclude)]
+        for fn in filenames:
+            ext = os.path.splitext(fn)[1].lower().lstrip(".")
+            if ext not in SUPPORTED:
+                continue
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, root)
+            tasks.append(BatchTask(full, rel))
+    tasks.sort(key=lambda t: t.rel_path)
+    return tasks
+
+
+class BatchProcessor:
+    """批量处理器：并发执行、断点续跑、进度回调。"""
+
+    def __init__(self, processor: Callable[[BatchTask], str],
+                 max_workers: int = 4,
+                 state_path: Optional[str] = None,
+                 log_path: Optional[str] = None):
+        self.processor = processor
+        self.max_workers = max(1, max_workers)
+        self.state_path = state_path
+        self.log_path = log_path
+        self.state = BatchState.load(state_path) if state_path else BatchState()
+        self._lock = threading.Lock()
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def _log(self, msg: str) -> None:
+        if not self.log_path:
+            return
+        with self._lock:
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(msg + "\n")
+
+    def run(self, tasks: List[BatchTask], resume: bool = False,
+            progress: Optional[Callable[[int, int, str], None]] = None) -> Dict[str, BatchTask]:
+        """执行批量任务。返回 {路径: 任务}。"""
+        self._cancelled = False
+        pending = list(tasks)
+        if resume:
+            pending = [t for t in tasks
+                       if self.state.tasks.get(t.path, {}).get("status") != "done"]
+
+        results = {t.path: t for t in tasks}
+        total = len(pending)
+        done = 0
+        self._log(f"=== 批量开始 {total} 个任务 ===")
+
+        with ThreadPoolExecutor(max_workers=self.max_workers) as executor:
+            futures = {executor.submit(self._safe_process, t): t for t in pending}
+            for fut in as_completed(futures):
+                if self._cancelled:
+                    break
+                t = futures[fut]
+                try:
+                    output, error = fut.result()
+                except Exception as e:
+                    output, error = "", str(e)
+                t.output = output
+                t.error = error
+                t.status = "failed" if error else "done"
+                with self._lock:
+                    self.state.tasks[t.path] = {
+                        "status": t.status, "output": output,
+                        "error": error, "rel_path": t.rel_path,
+                    }
+                    if self.state_path:
+                        self.state.save(self.state_path)
+                done += 1
+                self._log(f"[{t.status}] {t.rel_path}" + (f" - {error}" if error else ""))
+                if progress:
+                    progress(done, total, t.rel_path)
+
+        self._log(f"=== 批量结束 成功 {sum(1 for t in results.values() if t.status == 'done')} ===")
+        return results
+
+    def _safe_process(self, t: BatchTask):
+        try:
+            out = self.processor(t)
+            return out, ""
+        except Exception as e:
+            return "", str(e)
