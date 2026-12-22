@@ -30,13 +30,15 @@ from core.models import BlockKind
 from core.parsers import SUPPORTED
 from core.rules import SCENE_TEMPLATES, RuleSet
 from theme import (THEME, build_qss, glyph_font, icon_font_family, GLYPH, qc, rgba,
-                   btn_radius, PRESET_ORDER, PRESET_LABELS)
+                   btn_radius, PRESET_ORDER, PRESET_LABELS, PRESET_HINTS)
 from backdrop import BACKDROP, paint_glass
 from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl, StatTile, Tag,
-                     Toast, SectionHeading)
+                     Toast, SectionHeading, Divider, StatusBadge, ProgressBar,
+                     ScoreRing, EmptyState)
+
+APP_VERSION = "1.2.0"
 
 APP_NAME = "文本净化器"
-APP_VERSION = "1.1.0"
 CONFIG_DIR = "config"
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 OUTPUT_DIR = "输出"
@@ -227,8 +229,8 @@ class BatchWorker(QThread):
 class WinBtn(QPushButton):
     def __init__(self, glyph, parent=None, kind="normal"):
         super().__init__(glyph, parent)
-        self.setFont(glyph_font(12))
-        self.setFixedSize(38, 34)
+        self.setFont(glyph_font(11))
+        self.setFixedSize(40, 32)
         self.setCursor(Qt.ArrowCursor)
         self._kind = kind
         self.setObjectName("winbtn")
@@ -237,15 +239,16 @@ class WinBtn(QPushButton):
     def _apply_style(self, hover=False):
         p = THEME.p
         if hover:
-            bg = rgba(p.danger, 0.85) if self._kind == "close" else rgba(p.text, 0.10)
+            bg = rgba(p.danger, 0.88) if self._kind == "close" else rgba(p.text, 0.11)
             fg = "#FFFFFF" if self._kind == "close" else p.text
         else:
-            bg, fg = "transparent", p.text
+            bg, fg = "transparent", p.text_dim
         # 关键：全局 QPushButton 规则含 font-size，会覆盖 setFont 的字体族，
         # 导致 Segoe 图标码点渲染为空。必须在控件自身样式里显式声明 font-family。
+        radius = 0 if self._kind == "close" else 6
         self.setStyleSheet(
-            f'QPushButton#winbtn {{ background: {bg}; color: {fg}; '
-            f'font-family: "{icon_font_family()}"; font-size: 12px; }}')
+            f'QPushButton#winbtn {{ background: {bg}; color: {fg}; border-radius: {radius}px; '
+            f'font-family: "{icon_font_family()}"; font-size: 11px; }}')
 
     def enterEvent(self, e):
         self._apply_style(True)
@@ -329,19 +332,45 @@ class MainWindow(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
+        p = THEME.p
+
         # 侧栏
         sidebar = QWidget()
-        sidebar.setFixedWidth(208)
+        sidebar.setFixedWidth(216)
         sidebar.setObjectName("sidebar")
         sl = QVBoxLayout(sidebar)
-        sl.setContentsMargins(12, 14, 12, 12)
+        sl.setContentsMargins(12, 16, 12, 14)
         sl.setSpacing(4)
 
-        # 品牌
-        brand = QLabel(f"  {GLYPH.get('brush', '')}  {APP_NAME}")
-        brand.setFont(QFont("Microsoft YaHei UI", 15, QFont.Bold))
-        brand.setStyleSheet(f"color: {THEME.p.text}; padding: 8px 4px 16px 4px;")
-        sl.addWidget(brand)
+        # 品牌区：图标徽标 + 名称 + 副标题
+        brand_row = QHBoxLayout()
+        brand_row.setContentsMargins(6, 0, 6, 0)
+        brand_row.setSpacing(11)
+        logo = QLabel(GLYPH.get("brush", ""))
+        logo.setFont(glyph_font(20))
+        logo.setFixedSize(38, 38)
+        logo.setAlignment(Qt.AlignCenter)
+        logo.setStyleSheet(
+            f"background: {rgba(p.accent, 0.20)}; color: {p.accent}; "
+            f"border: 1px solid {rgba(p.accent, 0.28)}; border-radius: 11px;")
+        brand_row.addWidget(logo)
+        brand_col = QVBoxLayout()
+        brand_col.setSpacing(1)
+        brand_name = QLabel(APP_NAME)
+        brand_name.setFont(QFont("Microsoft YaHei UI", 15, QFont.Bold))
+        brand_name.setObjectName("tp-brand")
+        brand_sub = QLabel("TEXT PURIFIER")
+        brand_sub.setObjectName("tp-brandsub")
+        brand_col.addWidget(brand_name)
+        brand_col.addWidget(brand_sub)
+        brand_row.addLayout(brand_col, 1)
+        sl.addLayout(brand_row)
+        sl.addSpacing(18)
+
+        # 分组小标题
+        nav_cap = QLabel("工作台")
+        nav_cap.setObjectName("tp-navcap")
+        sl.addWidget(nav_cap)
 
         self.nav_buttons = []
         navs = [
@@ -349,18 +378,44 @@ class MainWindow(QWidget):
             ("settings", "规则配置", 1),
             ("apps", "批量处理", 2),
             ("history", "报告中心", 3),
-            ("palette", "设置", 4),
         ]
         for glyph, text, idx in navs:
             b = NavButton(GLYPH.get(glyph, ""), text)
             b.clicked.connect(lambda _=False, i=idx: self.switch_page(i))
             sl.addWidget(b)
             self.nav_buttons.append(b)
+        sl.addSpacing(10)
+        sys_cap = QLabel("系统")
+        sys_cap.setObjectName("tp-navcap")
+        sl.addWidget(sys_cap)
+        b = NavButton(GLYPH.get("palette", ""), "设置")
+        b.clicked.connect(lambda _=False: self.switch_page(4))
+        sl.addWidget(b)
+        self.nav_buttons.append(b)
         sl.addStretch(1)
 
-        ver = QLabel(f"v{APP_VERSION} · 本地离线")
-        ver.setStyleSheet(f"color: {THEME.p.text_muted}; font-size: 11px; padding: 8px 10px;")
-        sl.addWidget(ver)
+        # 底部状态卡
+        status_card = QFrame()
+        status_card.setObjectName("sidestatus")
+        status_card.setStyleSheet(
+            f"QFrame#sidestatus {{ background: {rgba(p.accent, 0.08)}; "
+            f"border: 1px solid {rgba(p.accent, 0.14)}; border-radius: 10px; }}")
+        sc = QVBoxLayout(status_card)
+        sc.setContentsMargins(11, 9, 11, 9)
+        sc.setSpacing(3)
+        dot_row = QHBoxLayout()
+        dot = QLabel("●")
+        dot.setObjectName("tp-success-dot")
+        dot_row.addWidget(dot)
+        online = QLabel("本地离线 · 隐私安全")
+        online.setObjectName("tp-online")
+        dot_row.addWidget(online)
+        dot_row.addStretch(1)
+        sc.addLayout(dot_row)
+        ver = QLabel(f"版本 v{APP_VERSION}")
+        ver.setObjectName("tp-ver")
+        sc.addWidget(ver)
+        sl.addWidget(status_card)
 
         root.addWidget(sidebar)
 
@@ -372,12 +427,18 @@ class MainWindow(QWidget):
 
         # 顶栏
         topbar = QWidget()
-        topbar.setFixedHeight(44)
+        topbar.setFixedHeight(56)
         tl = QHBoxLayout(topbar)
-        tl.setContentsMargins(18, 0, 12, 0)
+        tl.setContentsMargins(22, 0, 10, 0)
+        title_col = QVBoxLayout()
+        title_col.setSpacing(1)
         self.title_label = QLabel("处理中心")
-        self.title_label.setStyleSheet(f"font-size: 15px; font-weight: 600; color: {THEME.p.text};")
-        tl.addWidget(self.title_label)
+        self.title_label.setObjectName("tp-pagetitle")
+        self.subtitle_label = QLabel("选择文件并配置规则，一键完成文本净化")
+        self.subtitle_label.setObjectName("tp-pagesub")
+        title_col.addWidget(self.title_label)
+        title_col.addWidget(self.subtitle_label)
+        tl.addLayout(title_col)
         tl.addStretch(1)
         btn_min = WinBtn(GLYPH.get("min", ""))
         btn_max = WinBtn(GLYPH.get("max", ""))
@@ -414,7 +475,15 @@ class MainWindow(QWidget):
             b.set_active(i == idx)
         self.stack.setCurrentIndex(idx)
         titles = ["处理中心", "规则配置", "批量处理", "报告中心", "设置"]
+        subtitles = [
+            "选择文件并配置规则，一键完成文本净化",
+            "按需启用清洗规则，保护你的专有名词",
+            "批量扫描书库文件夹，自动逐个处理",
+            "查看质量评分、问题列表与规则命中详情",
+            "切换皮肤、明暗模式与 OCR 引擎设置",
+        ]
         self.title_label.setText(titles[idx])
+        self.subtitle_label.setText(subtitles[idx])
         if idx == 3:
             self._refresh_report_page()
 
@@ -422,20 +491,31 @@ class MainWindow(QWidget):
     def _build_process_page(self):
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(20, 14, 20, 20)
+        lay.setContentsMargins(22, 16, 22, 20)
         lay.setSpacing(14)
 
-        # 文件选择卡片
+        p = THEME.p
+
+        # ===== 卡片①：输入 =====
         card = Card()
         cl = QVBoxLayout(card)
-        cl.setContentsMargins(18, 16, 18, 16)
+        cl.setContentsMargins(20, 16, 20, 18)
         cl.setSpacing(12)
+
         h = QHBoxLayout()
-        h.addWidget(SectionHeading("① 选择文件 / 粘贴文本"))
+        h.addWidget(SectionHeading("① 输入内容", accent=True))
         h.addStretch(1)
+        self.mode_seg = SegmentedControl(["文件处理", "文本粘贴"])
+        self.mode_seg.currentChanged.connect(self._on_mode_changed)
+        h.addWidget(self.mode_seg)
         cl.addLayout(h)
 
         row = QHBoxLayout()
+        row.setSpacing(8)
+        ico = QLabel(GLYPH.get("folder", ""))
+        ico.setFont(glyph_font(15))
+        ico.setObjectName("tp-muted-ico")
+        row.addWidget(ico)
         self.path_edit = QLineEdit()
         self.path_edit.setPlaceholderText("选择 txt / docx / pdf / epub / html / md / json 文件…")
         self.path_edit.setReadOnly(True)
@@ -450,34 +530,29 @@ class MainWindow(QWidget):
         row.addWidget(btn_dir)
         cl.addLayout(row)
 
-        # 模式切换
-        self.mode_seg = SegmentedControl(["文件处理", "文本粘贴"])
-        self.mode_seg.currentChanged.connect(self._on_mode_changed)
-        mode_row = QHBoxLayout()
-        mode_row.addWidget(self.mode_seg)
-        mode_row.addStretch(1)
-        cl.addLayout(mode_row)
-
         self.text_input = QPlainTextEdit()
         self.text_input.setPlaceholderText("在此粘贴要净化的文本……")
-        self.text_input.setMinimumHeight(120)
+        self.text_input.setMinimumHeight(96)
         self.text_input.setVisible(False)
         cl.addWidget(self.text_input)
-
         lay.addWidget(card)
 
-        # 配置卡片
+        # ===== 卡片②：配置 =====
         card2 = Card()
         c2 = QVBoxLayout(card2)
-        c2.setContentsMargins(18, 16, 18, 16)
-        c2.setSpacing(12)
-        c2.addWidget(SectionHeading("② 处理配置"))
-        cfg_row = QHBoxLayout()
-        cfg_row.setSpacing(18)
+        c2.setContentsMargins(20, 16, 20, 18)
+        c2.setSpacing(14)
+        c2.addWidget(SectionHeading("② 处理配置", accent=True))
 
-        # 模板
-        tpl_col = QVBoxLayout()
-        tpl_col.addWidget(QLabel("场景模板"))
+        cfg_row = QHBoxLayout()
+        cfg_row.setSpacing(16)
+
+        # 第一组：场景模板
+        tpl_box = QVBoxLayout()
+        tpl_box.setSpacing(7)
+        tpl_lbl = QLabel("场景模板")
+        tpl_lbl.setObjectName("tp-field")
+        tpl_box.addWidget(tpl_lbl)
         self.tpl_combo = QComboBox()
         for key, v in SCENE_TEMPLATES.items():
             self.tpl_combo.addItem(v["label"], key)
@@ -487,67 +562,94 @@ class MainWindow(QWidget):
         if idx >= 0:
             self.tpl_combo.setCurrentIndex(idx)
         self.tpl_combo.currentIndexChanged.connect(self._on_template_changed)
-        tpl_col.addWidget(self.tpl_combo)
-        cfg_row.addLayout(tpl_col)
+        self.tpl_combo.setMinimumWidth(150)
+        tpl_box.addWidget(self.tpl_combo)
+        self.tpl_hint = QLabel("针对网文场景优化：去广告、去水印、章节整理")
+        self.tpl_hint.setWordWrap(True)
+        self.tpl_hint.setObjectName("tp-hint")
+        tpl_box.addWidget(self.tpl_hint)
+        cfg_row.addLayout(tpl_box, 1)
 
-        # 输出格式（多选）
-        fmt_col = QVBoxLayout()
-        fmt_col.setSpacing(4)
-        fmt_col.addWidget(QLabel("输出格式"))
+        # 分隔线
+        cfg_row.addWidget(Divider())
+
+        # 第二组：输出格式
+        fmt_box = QVBoxLayout()
+        fmt_box.setSpacing(6)
+        fmt_lbl = QLabel("输出格式")
+        fmt_lbl.setObjectName("tp-field")
+        fmt_box.addWidget(fmt_lbl)
         selected_fmts = set(proc.get("output_formats") or ["txt"])
         self.fmt_switches = {}
         for label, key in [("TXT", "txt"), ("Markdown", "md"), ("HTML", "html"),
                            ("JSON 章节结构", "json"), ("EPUB", "epub")]:
             sw = ToggleSwitch(key in selected_fmts)
             self.fmt_switches[key] = sw
-            fmt_col.addWidget(self._toggle_row(label, sw))
-        cfg_row.addLayout(fmt_col)
+            fmt_box.addWidget(self._toggle_row(label, sw))
+        cfg_row.addLayout(fmt_box, 1)
 
-        # 选项开关
-        opt_col = QVBoxLayout()
-        opt_col.setSpacing(6)
-        self.sw_toc = ToggleSwitch(proc.get("with_toc", False)); opt_col.addWidget(self._toggle_row("生成目录", self.sw_toc))
-        self.sw_report = ToggleSwitch(proc.get("save_report", True)); opt_col.addWidget(self._toggle_row("处理报告", self.sw_report))
-        self.sw_ocr = ToggleSwitch(proc.get("use_ocr", True)); opt_col.addWidget(self._toggle_row("OCR 扫描件", self.sw_ocr))
-        self.sw_dry = ToggleSwitch(proc.get("dry_run", False)); opt_col.addWidget(self._toggle_row("干跑（只报告）", self.sw_dry))
-        cfg_row.addLayout(opt_col)
+        cfg_row.addWidget(Divider())
 
-        opt_col2 = QVBoxLayout()
-        opt_col2.setSpacing(6)
-        self.sw_original = ToggleSwitch(proc.get("save_original", False)); opt_col2.addWidget(self._toggle_row("原始版", self.sw_original))
-        self.sw_diff = ToggleSwitch(proc.get("save_diff", False)); opt_col2.addWidget(self._toggle_row("差异版", self.sw_diff))
-        self.sw_extracted = ToggleSwitch(proc.get("save_extracted", True)); opt_col2.addWidget(self._toggle_row("提取作者话/广告", self.sw_extracted))
-        self.sw_reading = ToggleSwitch(proc.get("reading_layout", False)); opt_col2.addWidget(self._toggle_row("阅读版排版", self.sw_reading))
-        cfg_row.addLayout(opt_col2)
-        cfg_row.addStretch(1)
+        # 第三组：处理选项
+        opt_box = QVBoxLayout()
+        opt_box.setSpacing(6)
+        opt_lbl = QLabel("处理选项")
+        opt_lbl.setObjectName("tp-field")
+        opt_box.addWidget(opt_lbl)
+        self.sw_toc = ToggleSwitch(proc.get("with_toc", False)); opt_box.addWidget(self._toggle_row("生成目录", self.sw_toc))
+        self.sw_report = ToggleSwitch(proc.get("save_report", True)); opt_box.addWidget(self._toggle_row("处理报告", self.sw_report))
+        self.sw_ocr = ToggleSwitch(proc.get("use_ocr", True)); opt_box.addWidget(self._toggle_row("OCR 扫描件", self.sw_ocr))
+        self.sw_dry = ToggleSwitch(proc.get("dry_run", False)); opt_box.addWidget(self._toggle_row("干跑（只报告）", self.sw_dry))
+        cfg_row.addLayout(opt_box, 1)
+
+        # 第四组：输出选项
+        opt2_box = QVBoxLayout()
+        opt2_box.setSpacing(6)
+        opt2_lbl = QLabel("附加输出")
+        opt2_lbl.setObjectName("tp-field")
+        opt2_box.addWidget(opt2_lbl)
+        self.sw_original = ToggleSwitch(proc.get("save_original", False)); opt2_box.addWidget(self._toggle_row("原始版", self.sw_original))
+        self.sw_diff = ToggleSwitch(proc.get("save_diff", False)); opt2_box.addWidget(self._toggle_row("差异版", self.sw_diff))
+        self.sw_extracted = ToggleSwitch(proc.get("save_extracted", True)); opt2_box.addWidget(self._toggle_row("提取作者话/广告", self.sw_extracted))
+        self.sw_reading = ToggleSwitch(proc.get("reading_layout", False)); opt2_box.addWidget(self._toggle_row("阅读版排版", self.sw_reading))
+        cfg_row.addLayout(opt2_box, 1)
         c2.addLayout(cfg_row)
         lay.addWidget(card2)
 
-        # 操作栏
-        action_row = QHBoxLayout()
-        self.btn_start = QPushButton("开始净化")
+        # ===== 操作栏 =====
+        action_card = QFrame()
+        action_card.setObjectName("actioncard")
+        action_card.setStyleSheet("QFrame#actioncard { background: transparent; }")
+        action_row = QHBoxLayout(action_card)
+        action_row.setContentsMargins(0, 0, 0, 0)
+        action_row.setSpacing(10)
+        self.btn_start = QPushButton(f"{GLYPH.get('play', '')}  开始净化")
         self.btn_start.setObjectName("primary")
-        self.btn_start.setFixedHeight(40)
+        self.btn_start.setFixedHeight(42)
+        self.btn_start.setMinimumWidth(150)
         self.btn_start.clicked.connect(self._start_process)
         action_row.addWidget(self.btn_start)
-        self.btn_preview = QPushButton("文本预览")
+        self.btn_preview = QPushButton(f"{GLYPH.get('view', '')}  文本预览")
         self.btn_preview.setObjectName("tonal")
-        self.btn_preview.setFixedHeight(40)
+        self.btn_preview.setFixedHeight(42)
         self.btn_preview.clicked.connect(self._preview_text)
         action_row.addWidget(self.btn_preview)
         self.progress_label = QLabel("就绪")
-        self.progress_label.setStyleSheet(f"color: {THEME.p.text_muted}; font-size: 12px;")
+        self.progress_label.setObjectName("tp-progress")
         action_row.addWidget(self.progress_label, 1)
-        lay.addLayout(action_row)
+        self.process_progress = ProgressBar()
+        self.process_progress.setFixedWidth(120)
+        action_row.addWidget(self.process_progress)
+        lay.addWidget(action_card)
 
-        # 日志/预览区
+        # ===== 结果区 =====
         log_card = Card()
         ll = QVBoxLayout(log_card)
         ll.setContentsMargins(0, 0, 0, 0)
         self.output_view = QPlainTextEdit()
         self.output_view.setReadOnly(True)
         self.output_view.setPlaceholderText("处理结果、净化预览将显示在这里…")
-        self.output_view.setStyleSheet("QPlainTextEdit { background: transparent; border: none; font-size: 13px; }")
+        self.output_view.setObjectName("tp-readonly")
         ll.addWidget(self.output_view)
         lay.addWidget(log_card, 1)
 
@@ -557,8 +659,9 @@ class MainWindow(QWidget):
         w = QWidget()
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
         lbl = QLabel(label)
-        lbl.setStyleSheet(f"color: {THEME.p.text_dim}; font-size: 12px;")
+        lbl.setObjectName("tp-field")
         h.addWidget(lbl)
         h.addStretch(1)
         h.addWidget(switch)
@@ -568,17 +671,23 @@ class MainWindow(QWidget):
     def _build_rules_page(self):
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(20, 14, 20, 20)
+        lay.setContentsMargins(22, 16, 22, 20)
         lay.setSpacing(14)
 
+        p = THEME.p
+
+        # 顶部：规则开关卡片
         card = Card()
         cl = QVBoxLayout(card)
-        cl.setContentsMargins(18, 16, 18, 16)
+        cl.setContentsMargins(20, 16, 20, 18)
         cl.setSpacing(12)
         top = QHBoxLayout()
-        top.addWidget(SectionHeading("规则开关（按类别分组，可独立启用/禁用）"))
+        top.addWidget(SectionHeading("规则开关 · 按类别分组", accent=True))
+        hint = QLabel("独立启用 / 禁用每一条规则")
+        hint.setObjectName("tp-hint")
+        top.addWidget(hint)
         top.addStretch(1)
-        btn_reset = QPushButton("恢复模板默认")
+        btn_reset = QPushButton(f"{GLYPH.get('refresh', '')}  恢复默认")
         btn_reset.setObjectName("ghost")
         btn_reset.clicked.connect(self._reset_rules)
         top.addWidget(btn_reset)
@@ -588,52 +697,68 @@ class MainWindow(QWidget):
         self.rule_scroll.setWidgetResizable(True)
         self.rule_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
         self.rule_container = QWidget()
-        self.rule_container.setStyleSheet("background: transparent;")
+        self.rule_container.setObjectName("rulecontainer")
+        self.rule_container.setStyleSheet("QWidget#rulecontainer { background: transparent; }")
         self.rule_layout = QVBoxLayout(self.rule_container)
         self.rule_layout.setContentsMargins(4, 4, 4, 4)
-        self.rule_layout.setSpacing(6)
+        self.rule_layout.setSpacing(8)
         self.rule_scroll.setWidget(self.rule_container)
         cl.addWidget(self.rule_scroll, 1)
+        lay.addWidget(card, 1)
 
-        # 白名单
+        # 底部：专名与自定义规则卡片
+        card2 = Card()
+        c2 = QVBoxLayout(card2)
+        c2.setContentsMargins(20, 16, 20, 18)
+        c2.setSpacing(10)
+        c2.addWidget(SectionHeading("专名保护与自定义规则", accent=True))
+
         proc = self.cfg.get("processing", {})
-        wl_row = QHBoxLayout()
-        wl_row.addWidget(QLabel("专名白名单（逗号分隔，命中则跳过清洗与改写）"))
-        wl_row.addStretch(1)
-        cl.addLayout(wl_row)
+        grid = QHBoxLayout()
+        grid.setSpacing(14)
+
+        wl_col = QVBoxLayout()
+        wl_col.setSpacing(5)
+        wl_lbl = QLabel("专名白名单")
+        wl_lbl.setObjectName("tp-field")
+        wl_desc = QLabel("逗号分隔，命中则跳过清洗与改写")
+        wl_desc.setObjectName("tp-hintsm")
+        wl_col.addWidget(wl_lbl); wl_col.addWidget(wl_desc)
         self.whitelist_edit = QLineEdit()
         self.whitelist_edit.setPlaceholderText("例如：林黛玉,贾宝玉,逍遥派,九阴真经")
         self.whitelist_edit.setText(",".join(proc.get("whitelist", [])))
-        cl.addWidget(self.whitelist_edit)
+        wl_col.addWidget(self.whitelist_edit)
+        grid.addLayout(wl_col, 1)
 
-        # 黑名单
-        bl_row = QHBoxLayout()
-        bl_row.addWidget(QLabel("黑名单词条（逗号分隔，直接从正文删除）"))
-        bl_row.addStretch(1)
-        cl.addLayout(bl_row)
+        bl_col = QVBoxLayout()
+        bl_col.setSpacing(5)
+        bl_lbl = QLabel("黑名单词条")
+        bl_lbl.setObjectName("tp-field")
+        bl_desc = QLabel("逗号分隔，直接从正文删除")
+        bl_desc.setObjectName("tp-hintsm")
+        bl_col.addWidget(bl_lbl); bl_col.addWidget(bl_desc)
         self.blacklist_edit = QLineEdit()
         self.blacklist_edit.setPlaceholderText("例如：本书首发,首发于,评论有奖")
         self.blacklist_edit.setText(",".join(proc.get("blacklist", [])))
-        cl.addWidget(self.blacklist_edit)
+        bl_col.addWidget(self.blacklist_edit)
+        grid.addLayout(bl_col, 1)
+        c2.addLayout(grid)
 
-        # 自定义正则规则
-        cr_row = QHBoxLayout()
-        cr_row.addWidget(QLabel("自定义正则规则（每行一条：正则 => 替换文本，替换可留空）"))
-        cr_row.addStretch(1)
-        cl.addLayout(cr_row)
+        cr_lbl = QLabel("自定义正则规则（每行一条：正则 => 替换文本，替换可留空）")
+        cr_lbl.setObjectName("tp-field")
+        c2.addWidget(cr_lbl)
         self.custom_rules_edit = QPlainTextEdit()
         self.custom_rules_edit.setPlaceholderText(
             "例如：\n本章首发于.*?\\n? => \nPS[:：].* => \n(\\d{4})年(\\d{1,2})月 => \\1-\\2月")
-        self.custom_rules_edit.setFixedHeight(78)
-        self.custom_rules_edit.setStyleSheet("QPlainTextEdit { background: transparent; }")
+        self.custom_rules_edit.setFixedHeight(70)
         cr_lines = []
         for r in proc.get("custom_rules", []):
             if r.get("pattern"):
                 cr_lines.append(f"{r.get('pattern', '')} => {r.get('replacement', '')}")
         self.custom_rules_edit.setPlainText("\n".join(cr_lines))
-        cl.addWidget(self.custom_rules_edit)
+        c2.addWidget(self.custom_rules_edit)
 
-        lay.addWidget(card, 1)
+        lay.addWidget(card2)
         self._build_rule_toggles()
         return page
 
@@ -646,26 +771,48 @@ class MainWindow(QWidget):
                 w.deleteLater()
         from core.rules import DEFAULT_RULES
         cats = [
-            ("noise", "噪声剥离"), ("ocr", "OCR 修复"), ("structure", "结构处理"),
-            ("format", "排版标点"), ("language", "语言规范"),
+            ("noise", "噪声剥离", "funnel"),
+            ("ocr", "OCR 修复", "sparkle"),
+            ("structure", "结构处理", "document"),
+            ("format", "排版标点", "edit"),
+            ("language", "语言规范", "check"),
         ]
         self.rule_switches = {}
         proc = self.cfg.get("processing", {})
         rules = RuleSet(proc.get("template", "webnovel"))
         overrides = proc.get("rule_overrides", {})
-        for cat, cat_name in cats:
-            self.rule_layout.addWidget(SectionHeading(f"—— {cat_name} ——"))
+        for cat, cat_name, glyph in cats:
             specs = [r for r in DEFAULT_RULES if r.category == cat]
+            # 分类标题行：图标 + 名称 + 数量徽章
+            head = QHBoxLayout()
+            head.setSpacing(8)
+            ic = QLabel(GLYPH.get(glyph, ""))
+            ic.setFont(glyph_font(13))
+            ic.setObjectName("tp-accent-ico")
+            head.addWidget(ic)
+            cat_lbl = QLabel(cat_name)
+            cat_lbl.setStyleSheet(
+                f"color: {THEME.p.text}; font-size: 12px; font-weight: 600;")
+            head.addWidget(cat_lbl)
+            badge = QLabel(str(len(specs)))
+            badge.setStyleSheet(
+                f"color: {THEME.p.text_muted}; font-size: 10px; "
+                f"background: {rgba(THEME.p.text, 0.07)}; border-radius: 8px; padding: 1px 7px;")
+            head.addWidget(badge)
+            head.addStretch(1)
+            self.rule_layout.addLayout(head)
             # 每行两个
             for i in range(0, len(specs), 2):
                 row = QHBoxLayout()
-                row.setSpacing(20)
+                row.setSpacing(24)
+                row.setContentsMargins(22, 0, 0, 0)
                 for spec in specs[i:i + 2]:
                     sw = ToggleSwitch(overrides.get(spec.id, rules.is_enabled(spec.id)))
                     self.rule_switches[spec.id] = sw
                     row.addWidget(self._toggle_row(spec.name, sw))
                 row.addStretch(1)
                 self.rule_layout.addLayout(row)
+            self.rule_layout.addSpacing(4)
 
     def _reset_rules(self):
         self.cfg.setdefault("processing", {})["rule_overrides"] = {}
@@ -679,21 +826,40 @@ class MainWindow(QWidget):
         proc["template"] = key
         proc["rule_overrides"] = {}
         save_config(self.cfg)
+        # 同步模板说明
+        try:
+            hint = SCENE_TEMPLATES.get(key, {}).get("description") or \
+                   SCENE_TEMPLATES.get(key, {}).get("desc") or \
+                   "针对当前场景优化的去噪、结构与排版规则"
+            self.tpl_hint.setText(hint)
+        except Exception:
+            pass
         self._build_rule_toggles()
 
     # ---------- 页面3：批量处理 ----------
     def _build_batch_page(self):
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(20, 14, 20, 20)
+        lay.setContentsMargins(22, 16, 22, 20)
         lay.setSpacing(14)
+
+        p = THEME.p
 
         card = Card()
         cl = QVBoxLayout(card)
-        cl.setContentsMargins(18, 16, 18, 16)
-        cl.setSpacing(12)
-        cl.addWidget(SectionHeading("选择书库 / 文件夹（自动扫描支持格式）"))
+        cl.setContentsMargins(20, 16, 20, 18)
+        cl.setSpacing(13)
+        cl.addWidget(SectionHeading("选择书库 / 文件夹", accent=True))
+        hint = QLabel("自动扫描支持格式的文件并逐个处理")
+        hint.setObjectName("tp-hint")
+        cl.addWidget(hint)
+
         row = QHBoxLayout()
+        row.setSpacing(8)
+        ico = QLabel(GLYPH.get("folder", ""))
+        ico.setFont(glyph_font(15))
+        ico.setObjectName("tp-muted-ico")
+        row.addWidget(ico)
         self.batch_dir_edit = QLineEdit()
         self.batch_dir_edit.setPlaceholderText("选择包含大量小说的文件夹…")
         self.batch_dir_edit.setReadOnly(True)
@@ -705,37 +871,46 @@ class MainWindow(QWidget):
         cl.addLayout(row)
 
         opt_row = QHBoxLayout()
+        opt_row.setSpacing(24)
         self.sw_recursive = ToggleSwitch(True); opt_row.addWidget(self._toggle_row("递归子目录", self.sw_recursive))
         self.sw_resume = ToggleSwitch(True); opt_row.addWidget(self._toggle_row("断点续跑", self.sw_resume))
         opt_row.addWidget(QLabel("并发数"))
         self.workers_spin = QSpinBox()
         self.workers_spin.setRange(1, 16)
         self.workers_spin.setValue(self.cfg.get("processing", {}).get("max_workers", 4))
+        self.workers_spin.setFixedWidth(70)
         opt_row.addWidget(self.workers_spin)
         opt_row.addStretch(1)
         cl.addLayout(opt_row)
 
         action = QHBoxLayout()
-        self.btn_batch_start = QPushButton("开始批量处理")
+        action.setSpacing(10)
+        self.btn_batch_start = QPushButton(f"{GLYPH.get('rocket', '')}  开始批量处理")
         self.btn_batch_start.setObjectName("primary")
+        self.btn_batch_start.setFixedHeight(40)
         self.btn_batch_start.clicked.connect(self._start_batch)
         action.addWidget(self.btn_batch_start)
         self.btn_batch_cancel = QPushButton("取消")
         self.btn_batch_cancel.setObjectName("danger")
+        self.btn_batch_cancel.setFixedHeight(40)
         self.btn_batch_cancel.clicked.connect(self._cancel_batch)
         self.btn_batch_cancel.setEnabled(False)
         action.addWidget(self.btn_batch_cancel)
         self.batch_progress = QLabel("就绪")
-        self.batch_progress.setStyleSheet(f"color: {THEME.p.text_muted}; font-size: 12px;")
+        self.batch_progress.setObjectName("tp-progress")
         action.addWidget(self.batch_progress, 1)
+        self.batch_progress_bar = ProgressBar()
+        self.batch_progress_bar.setFixedWidth(140)
+        action.addWidget(self.batch_progress_bar)
         cl.addLayout(action)
         lay.addWidget(card)
 
         log_card = Card()
         ll = QVBoxLayout(log_card)
+        ll.setContentsMargins(0, 0, 0, 0)
         self.batch_log = QPlainTextEdit()
         self.batch_log.setReadOnly(True)
-        self.batch_log.setStyleSheet("QPlainTextEdit { background: transparent; border: none; font-size: 12px; }")
+        self.batch_log.setObjectName("tp-readonly")
         ll.addWidget(self.batch_log)
         lay.addWidget(log_card, 1)
         return page
@@ -749,35 +924,69 @@ class MainWindow(QWidget):
     def _build_report_page(self):
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(20, 14, 20, 20)
+        lay.setContentsMargins(22, 16, 22, 20)
         lay.setSpacing(14)
 
-        stats_row = QHBoxLayout()
-        self.stat_score = StatTile("质量评分", "--", THEME.p.accent)
-        self.stat_chapters = StatTile("章节数", "--")
-        self.stat_words = StatTile("总字数", "--")
-        self.stat_hits = StatTile("命中规则", "--")
-        for s in (self.stat_score, self.stat_chapters, self.stat_words, self.stat_hits):
+        p = THEME.p
+
+        # 顶部概览：评分环 + 指标卡
+        overview = QHBoxLayout()
+        overview.setSpacing(14)
+
+        score_card = Card()
+        score_card.setFixedWidth(180)
+        sc = QHBoxLayout(score_card)
+        sc.setContentsMargins(16, 10, 14, 10)
+        sc.setSpacing(12)
+        self.score_ring = ScoreRing(0, 84)
+        sc.addWidget(self.score_ring)
+        score_col = QVBoxLayout()
+        score_col.setSpacing(3)
+        sc_title = QLabel("质量评分")
+        sc_title.setObjectName("tp-field")
+        self.score_badge = StatusBadge("待处理", "info")
+        score_col.addWidget(sc_title)
+        score_col.addWidget(self.score_badge)
+        score_col.addStretch(1)
+        sc.addLayout(score_col)
+        overview.addWidget(score_card)
+
+        metrics = QHBoxLayout()
+        metrics.setSpacing(12)
+        self.stat_chapters = StatTile("章节数", "--", p.accent, GLYPH.get("document", ""))
+        self.stat_words = StatTile("总字数", "--", p.success, GLYPH.get("chart", ""))
+        self.stat_hits = StatTile("命中规则", "--", p.warning, GLYPH.get("sparkle", ""))
+        self.stat_dup = StatTile("重复率", "--", p.danger, GLYPH.get("refresh", ""))
+        for s in (self.stat_chapters, self.stat_words, self.stat_hits, self.stat_dup):
             c = Card()
-            c.setFixedHeight(84)
+            c.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            c.setMinimumHeight(92)
             cc = QVBoxLayout(c)
             cc.setContentsMargins(0, 0, 0, 0)
             cc.addWidget(s)
-            stats_row.addWidget(c)
-        lay.addLayout(stats_row)
+            metrics.addWidget(c)
+        overview.addLayout(metrics, 1)
+        lay.addLayout(overview)
 
+        # 报告详情
         card = Card()
         cl = QVBoxLayout(card)
-        cl.setContentsMargins(18, 16, 18, 16)
-        cl.addWidget(SectionHeading("处理报告与问题列表"))
+        cl.setContentsMargins(20, 16, 20, 18)
+        cl.setSpacing(10)
+        head = QHBoxLayout()
+        head.addWidget(SectionHeading("处理报告与问题列表", accent=True))
+        head.addStretch(1)
+        self.report_status = StatusBadge("暂无数据", "info")
+        head.addWidget(self.report_status)
+        cl.addLayout(head)
         self.report_view = QPlainTextEdit()
         self.report_view.setReadOnly(True)
-        self.report_view.setStyleSheet("QPlainTextEdit { background: transparent; border: none; font-size: 12px; }")
+        self.report_view.setObjectName("tp-readonly")
         cl.addWidget(self.report_view, 1)
         lay.addWidget(card, 1)
 
         btn_row = QHBoxLayout()
-        b1 = QPushButton("打开输出文件夹")
+        b1 = QPushButton(f"{GLYPH.get('folder', '')}  打开输出文件夹")
         b1.setObjectName("soft")
         b1.clicked.connect(self._open_output)
         btn_row.addWidget(b1)
@@ -791,10 +1000,18 @@ class MainWindow(QWidget):
             return
         doc = self.current_doc
         r = doc.report
-        self.stat_score.set_value(f"{r.quality.score}")
+        score = int(r.quality.score)
+        self.score_ring.set_value(score)
+        kind = "success" if score >= 80 else ("warning" if score >= 55 else "danger")
+        label = "优秀" if score >= 80 else ("良好" if score >= 55 else "待改进")
+        self.score_badge.set_kind(kind)
+        self.score_badge.setText(label)
+        self.report_status.set_kind(kind)
+        self.report_status.setText(f"{len(r.quality.issues)} 个问题")
         self.stat_chapters.set_value(str(len(doc.chapters)))
         self.stat_words.set_value(f"{sum(c.word_count for c in doc.chapters):,}")
         self.stat_hits.set_value(str(len(r.hits)))
+        self.stat_dup.set_value(f"{r.quality.duplicate_rate:.1%}")
         lines = [
             f"文件：{r.source_path}",
             f"格式：{r.source_format}  编码：{r.encoding}",
@@ -821,27 +1038,83 @@ class MainWindow(QWidget):
     def _build_settings_page(self):
         page = QWidget()
         lay = QVBoxLayout(page)
-        lay.setContentsMargins(20, 14, 20, 20)
+        lay.setContentsMargins(22, 16, 22, 20)
         lay.setSpacing(14)
 
+        p = THEME.p
+        t = self.cfg.get("theme", {})
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        host = QWidget()
+        host.setObjectName("settinghost")
+        host.setStyleSheet("QWidget#settinghost { background: transparent; }")
+        hl = QVBoxLayout(host)
+        hl.setContentsMargins(0, 0, 4, 0)
+        hl.setSpacing(14)
+
+        # 外观卡片
         card = Card()
         cl = QVBoxLayout(card)
-        cl.setContentsMargins(18, 16, 18, 16)
-        cl.setSpacing(14)
-        cl.addWidget(SectionHeading("外观"))
+        cl.setContentsMargins(20, 16, 20, 18)
+        cl.setSpacing(12)
+        cl.addWidget(SectionHeading("外观主题", accent=True))
+
+        # 皮肤预览卡（三张）
+        preset_row = QHBoxLayout()
+        preset_row.setSpacing(12)
+        self.preset_cards = {}
+        preset_colors = {
+            "acrylic": ("#6C9BFF", "#1B2740"),
+            "monet": ("#D0BCFF", "#3A2E58"),
+            "miuix": ("#3D8BFF", "#1C3054"),
+        }
+        for key in PRESET_ORDER:
+            accent_c, bg_c = preset_colors.get(key, (p.accent, p.bg))
+            pc = QFrame()
+            pc.setObjectName("preset_card")
+            pc.setCursor(Qt.PointingHandCursor)
+            pc.setFixedHeight(92)
+            pc.setStyleSheet(
+                f"QFrame#preset_card {{ background: {bg_c}; border: 2px solid transparent; "
+                f"border-radius: 12px; }}")
+            pcl = QVBoxLayout(pc)
+            pcl.setContentsMargins(12, 10, 12, 10)
+            pcl.setSpacing(6)
+            # 迷你预览条
+            preview = QFrame()
+            preview.setFixedHeight(26)
+            preview.setStyleSheet(
+                f"background: {rgba(accent_c, 0.22)}; border-radius: 6px;")
+            pv_l = QHBoxLayout(preview)
+            pv_l.setContentsMargins(6, 0, 6, 0)
+            pv_l.setSpacing(4)
+            dot = QLabel(); dot.setFixedSize(6, 6)
+            dot.setStyleSheet(f"background: {accent_c}; border-radius: 3px;")
+            pv_l.addWidget(dot)
+            bar = QLabel(); bar.setFixedSize(38, 5)
+            bar.setStyleSheet(f"background: {rgba(accent_c, 0.65)}; border-radius: 2px;")
+            pv_l.addWidget(bar)
+            pv_l.addStretch(1)
+            pcl.addWidget(preview)
+            name = QLabel(PRESET_LABELS[key])
+            name.setStyleSheet(f"color: #FFFFFF; font-size: 12px; font-weight: 600;")
+            pcl.addWidget(name)
+            preset_row.addWidget(pc)
+            self.preset_cards[key] = pc
+            pc.mousePressEvent = lambda e, k=key: self._select_preset(k)
+        cl.addLayout(preset_row)
+
+        # 皮肤说明
+        self.preset_hint = QLabel(PRESET_HINTS.get(t.get("preset", "acrylic"), ""))
+        self.preset_hint.setObjectName("tp-hint")
+        cl.addWidget(self.preset_hint)
+
+        cl.addWidget(Divider())
 
         row = QHBoxLayout()
-        row.addWidget(QLabel("皮肤"))
-        self.preset_combo = QComboBox()
-        for key in PRESET_ORDER:
-            self.preset_combo.addItem(PRESET_LABELS[key], key)
-        t = self.cfg.get("theme", {})
-        pi = self.preset_combo.findData(t.get("preset", "acrylic"))
-        if pi >= 0:
-            self.preset_combo.setCurrentIndex(pi)
-        self.preset_combo.currentIndexChanged.connect(self._on_theme_changed)
-        row.addWidget(self.preset_combo)
-        row.addWidget(QLabel("明暗"))
+        row.setSpacing(12)
+        row.addWidget(QLabel("明暗模式"))
         self.mode_combo = QComboBox()
         for label, key in [("跟随系统", "auto"), ("浅色", "light"), ("深色", "dark")]:
             self.mode_combo.addItem(label, key)
@@ -850,46 +1123,113 @@ class MainWindow(QWidget):
             self.mode_combo.setCurrentIndex(mi)
         self.mode_combo.currentIndexChanged.connect(self._on_theme_changed)
         row.addWidget(self.mode_combo)
+        row.addSpacing(10)
         self.sw_blur = ToggleSwitch(t.get("blur", True))
         self.sw_blur.toggled.connect(self._on_theme_changed)
-        row.addWidget(self._toggle_row("毛玻璃", self.sw_blur))
+        row.addWidget(self._toggle_row("毛玻璃模糊", self.sw_blur))
         row.addStretch(1)
         cl.addLayout(row)
+        hl.addWidget(card)
 
-        cl.addWidget(SectionHeading("OCR"))
+        # 隐藏的 combo（保留 API 兼容：其他地方引用 preset_combo）
+        self.preset_combo = QComboBox()
+        for key in PRESET_ORDER:
+            self.preset_combo.addItem(PRESET_LABELS[key], key)
+        pi = self.preset_combo.findData(t.get("preset", "acrylic"))
+        if pi >= 0:
+            self.preset_combo.setCurrentIndex(pi)
+        self.preset_combo.setCurrentIndex(pi if pi >= 0 else 0)
+        self.preset_combo.currentIndexChanged.connect(self._on_preset_combo_changed)
+        self.preset_combo.setVisible(False)
+
+        # OCR 卡片
+        card2 = Card()
+        c2 = QVBoxLayout(card2)
+        c2.setContentsMargins(20, 16, 20, 18)
+        c2.setSpacing(10)
+        c2.addWidget(SectionHeading("OCR 引擎", accent=True))
         info = QLabel("OCR 引擎（RapidOCR + ONNXRuntime）已内置，可离线识别扫描版 PDF 图片文字。首次使用会加载模型。")
         info.setWordWrap(True)
-        info.setStyleSheet(f"color: {THEME.p.text_dim}; font-size: 12px;")
-        cl.addWidget(info)
-
+        info.setObjectName("tp-about")
+        c2.addWidget(info)
         ocr_row = QHBoxLayout()
-        self.btn_ocr_check = QPushButton("检测 OCR 引擎")
+        ocr_row.setSpacing(10)
+        self.btn_ocr_check = QPushButton(f"{GLYPH.get('search', '')}  检测 OCR 引擎")
         self.btn_ocr_check.setObjectName("soft")
         self.btn_ocr_check.clicked.connect(self._check_ocr)
         ocr_row.addWidget(self.btn_ocr_check)
         self.ocr_status = QLabel("未检测")
-        self.ocr_status.setStyleSheet(f"color: {THEME.p.text_muted}; font-size: 12px;")
+        self.ocr_status.setObjectName("tp-progress")
         ocr_row.addWidget(self.ocr_status)
         ocr_row.addStretch(1)
-        cl.addLayout(ocr_row)
+        c2.addLayout(ocr_row)
+        hl.addWidget(card2)
 
-        cl.addWidget(SectionHeading("关于"))
-        about = QLabel(f"{APP_NAME} v{APP_VERSION}\n"
+        # 关于卡片
+        card3 = Card()
+        c3 = QVBoxLayout(card3)
+        c3.setContentsMargins(20, 16, 20, 18)
+        c3.setSpacing(8)
+        c3.addWidget(SectionHeading("关于", accent=True))
+        about = QLabel(f"{APP_NAME}  v{APP_VERSION}\n"
                        "多格式文本净化 · 小说去广告去水印 · 章节整理 · 排版规范化\n"
                        "玻璃风格 UI 参考 DailyChecker，全部处理在本地离线完成。")
         about.setWordWrap(True)
-        about.setStyleSheet(f"color: {THEME.p.text_dim}; font-size: 12px; line-height: 1.6;")
-        cl.addWidget(about)
-        lay.addWidget(card, 1)
+        about.setObjectName("tp-about")
+        c3.addWidget(about)
+        hl.addWidget(card3)
+        hl.addStretch(1)
 
+        scroll.setWidget(host)
+        lay.addWidget(scroll, 1)
+
+        # 保存按钮
         save_row = QHBoxLayout()
         b = QPushButton("保存设置")
         b.setObjectName("primary")
+        b.setFixedWidth(120)
         b.clicked.connect(self._save_settings)
         save_row.addWidget(b)
         save_row.addStretch(1)
         lay.addLayout(save_row)
+
+        self._update_preset_cards()
         return page
+
+    def _select_preset(self, key):
+        """点击皮肤预览卡切换皮肤。"""
+        idx = self.preset_combo.findData(key)
+        if idx >= 0 and idx != self.preset_combo.currentIndex():
+            self.preset_combo.setCurrentIndex(idx)
+        else:
+            self._apply_preset_visual()
+
+    def _on_preset_combo_changed(self):
+        self._apply_preset_visual()
+        self._on_theme_changed()
+
+    def _apply_preset_visual(self):
+        """同步皮肤卡的选中边框与说明文字。"""
+        p = THEME.p
+        current = self.preset_combo.currentData()
+        preset_bg = {"acrylic": "#1B2740", "monet": "#3A2E58", "miuix": "#1C3054"}
+        for key, card in getattr(self, "preset_cards", {}).items():
+            bg = preset_bg.get(key, "#1B2740")
+            if key == current:
+                card.setStyleSheet(
+                    f"QFrame#preset_card {{ background: {bg}; "
+                    f"border: 2px solid {p.accent}; border-radius: 12px; }}")
+            else:
+                card.setStyleSheet(
+                    f"QFrame#preset_card {{ background: {bg}; "
+                    f"border: 2px solid transparent; border-radius: 12px; }}")
+        try:
+            self.preset_hint.setText(PRESET_HINTS.get(current, ""))
+        except Exception:
+            pass
+
+    def _update_preset_cards(self):
+        self._apply_preset_visual()
 
     def _on_theme_changed(self):
         t = self.cfg.setdefault("theme", {})
@@ -901,10 +1241,30 @@ class MainWindow(QWidget):
         THEME.set_blur(t["blur"])
         self.setStyleSheet(build_qss(THEME.p))
         self._apply_window_effect()
-        self.update()
+        self._apply_preset_visual()
+        # 让自带内联样式的控件重刷主题色
         for w in self.findChildren(QWidget):
+            refresh = getattr(w, "refresh_theme", None)
+            if callable(refresh):
+                try:
+                    refresh()
+                except Exception:
+                    pass
             w.update()
+        # 侧栏状态卡与皮肤预览卡含写死的主题色，重建
+        self._refresh_theme_cards()
         save_config(self.cfg)
+
+    def _refresh_theme_cards(self):
+        p = THEME.p
+        # 侧栏状态卡
+        sc = self.findChild(QFrame, "sidestatus")
+        if sc is not None:
+            sc.setStyleSheet(
+                f"QFrame#sidestatus {{ background: {rgba(p.accent, 0.08)}; "
+                f"border: 1px solid {rgba(p.accent, 0.14)}; border-radius: 10px; }}")
+        # 皮肤预览卡：选中态用主题强调色
+        self._apply_preset_visual()
 
     def _check_ocr(self):
         try:
@@ -1057,10 +1417,12 @@ class MainWindow(QWidget):
         self.worker.start()
 
     def _on_progress(self, cur, total, stage):
-        self.progress_label.setText(f"{stage} {cur}%")
+        self.progress_label.setText(f"{stage} · {cur}%")
+        self.process_progress.set_value(cur)
 
     def _on_process_done(self, doc):
         self.btn_start.setEnabled(True)
+        self.process_progress.set_value(100)
         self.current_doc = doc
         self.processed_count += 1
         r = doc.report
@@ -1088,6 +1450,7 @@ class MainWindow(QWidget):
 
     def _on_process_failed(self, msg):
         self.btn_start.setEnabled(True)
+        self.process_progress.set_value(0)
         self.output_view.setPlainText(f"处理失败：\n{msg}")
         self.progress_label.setText("失败")
         Toast(self, "处理失败", "danger").pop(self)
@@ -1147,11 +1510,14 @@ class MainWindow(QWidget):
 
     def _on_batch_progress(self, done, total, name):
         self.batch_progress.setText(f"{done}/{total}")
+        if total:
+            self.batch_progress_bar.set_value(int(done * 100 / total))
         self.batch_log.appendPlainText(f"[{done}/{total}] {name}")
 
     def _on_batch_done(self, results):
         self.btn_batch_start.setEnabled(True)
         self.btn_batch_cancel.setEnabled(False)
+        self.batch_progress_bar.set_value(100)
         ok = sum(1 for v in results.values() if v[0] == "done")
         fail = sum(1 for v in results.values() if v[0] == "failed")
         self.batch_progress.setText(f"完成：成功 {ok}，失败 {fail}")
@@ -1161,6 +1527,7 @@ class MainWindow(QWidget):
     def _on_batch_failed(self, msg):
         self.btn_batch_start.setEnabled(True)
         self.btn_batch_cancel.setEnabled(False)
+        self.batch_progress_bar.set_value(0)
         self.batch_log.appendPlainText(f"失败：{msg}")
 
     def _cancel_batch(self):
