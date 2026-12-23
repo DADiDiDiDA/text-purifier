@@ -14,7 +14,8 @@ from PySide6.QtCore import (QEvent, QPoint, QPointF, QPropertyAnimation, QRect, 
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QLinearGradient,
                            QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
-                               QPushButton, QSizePolicy, QToolTip, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QSpinBox, QToolTip,
+                               QVBoxLayout, QWidget)
 
 from theme import (THEME, card_color, glyph_font, qc, rgba, btn_radius, UI_FONT_FAMILIES)
 
@@ -888,3 +889,52 @@ class HelpIcon(QWidget):
         f.setPixelSize(11)
         f.setBold(True)
         return f
+
+
+class ArrowSpinBox(QSpinBox):
+    """数字输入框：右侧上下箭头由 QPainter 自绘实心三角。
+
+    背景：QSS 的 border-left/top + rotate(45deg) 三角在 Windows 原生渲染
+    下会变形（用户实机呈残破竖线「乱码」）；QProxyStyle 方案在应用级 QSS
+    下调用路径不稳定。最终改为 QSpinBox 子类：super().paintEvent() 由
+    QSS 绘制边框/文本/按钮 hover 背景，之后再叠画两个实心小三角，
+    QPainter 直绘跨平台稳定。
+
+    用法：数字输入框用 ArrowSpinBox 替换 QSpinBox 即可。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_StyledBackground, True)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        p = THEME.p
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        w, h = self.width(), self.height()
+        if h < 20:
+            painter.end()
+            return
+        btn_w = 20
+        x = w - btn_w
+        # 竖向分隔线（与 QSS up/down-button 的 border-left 一致，明暗可辨）
+        painter.setPen(QPen(qc(p.border, 0.22), 1))
+        painter.drawLine(int(x) + 1, 2, int(x) + 1, int(h) - 3)
+        # 上下箭头中心
+        cx = w - btn_w / 2.0
+        up_cy = h * 0.26
+        dn_cy = h * 0.74
+        s = 3.0
+        col = qc(p.text_dim)
+        painter.setPen(QPen(col, 0.9))
+        painter.setBrush(col)
+        # 上三角（尖朝上）
+        painter.drawPolygon([QPointF(cx, up_cy - s * 0.75),
+                             QPointF(cx - s, up_cy + s * 0.38),
+                             QPointF(cx + s, up_cy + s * 0.38)])
+        # 下三角（尖朝下）
+        painter.drawPolygon([QPointF(cx - s, dn_cy - s * 0.38),
+                             QPointF(cx + s, dn_cy - s * 0.38),
+                             QPointF(cx, dn_cy + s * 0.75)])
+        painter.end()

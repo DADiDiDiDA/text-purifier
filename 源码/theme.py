@@ -91,7 +91,7 @@ ACRYLIC_DARK = Palette(
 ACRYLIC_LIGHT = Palette(
     id="acrylic", label="亚克力", dark=False,
     bg="#EDF1F7", card="#F8FAFD", card_alt="#FFFFFF", sidebar="#E6EBF3",
-    border="#334158", text="#161B26", text_dim="#49536A", text_muted="#6F7A91",
+    border="#334158", text="#161B26", text_dim="#3E4860", text_muted="#5A6478",
     accent="#2F6BFF", accent_hover="#1E5AF0", accent_on="#FFFFFF",
     accent_soft="#2F6BFF", success="#12996A", warning="#B87A12", danger="#D8453A",
     radius_card=18, radius_btn=10, radius_chip=10,
@@ -113,7 +113,7 @@ MONET_DARK = Palette(
 MONET_LIGHT = Palette(
     id="monet", label="莫奈", dark=False,
     bg="#FBF6FD", card="#FFFCFF", card_alt="#F4EDF8", sidebar="#F4EDF9",
-    border="#7C7585", text="#1D1B20", text_dim="#443F49", text_muted="#605A64",
+    border="#7C7585", text="#1D1B20", text_dim="#383244", text_muted="#524D5C",
     accent="#6750A4", accent_hover="#7B62BD", accent_on="#FFFFFF",
     accent_soft="#E8DEF8", success="#2E7D46", warning="#8A6100", danger="#B3261E",
     radius_card=28, radius_btn=22, radius_chip=18,
@@ -135,7 +135,7 @@ MIUIX_DARK = Palette(
 MIUIX_LIGHT = Palette(
     id="miuix", label="Miuix", dark=False,
     bg="#EFF0F4", card="#FBFCFD", card_alt="#F3F4F8", sidebar="#E8E9EF",
-    border="#1A1A1F", text="#0D0D0F", text_dim="#51515A", text_muted="#6C6C75",
+    border="#1A1A1F", text="#0D0D0F", text_dim="#41454E", text_muted="#5B6069",
     accent="#0B6CFF", accent_hover="#0A5FD8", accent_on="#FFFFFF",
     accent_soft="#0B6CFF", success="#15A854", warning="#C77A00", danger="#E23B2E",
     radius_card=20, radius_btn=16, radius_chip=14,
@@ -405,7 +405,10 @@ def build_qss(p: Palette) -> str:
     QLineEdit:focus:hover, QSpinBox:focus:hover {{ border: 1px solid {rgba(p.accent, 0.72)}; }}
     QLineEdit:read-only {{ color: {p.text_dim}; }}
 
-    /* QSpinBox 上下箭头按钮：显式上下排列（各占右侧一半高度），带悬停反馈 */
+    /* QSpinBox 上下按钮：右侧上下排列热区 + hover 反馈。
+       箭头不在此绘制：QSS 的 border 三角 + transform 在 Windows 原生
+       渲染下会退化成残破竖线（实测），由 ArrowSpinBox（QPainter 自绘
+       实心三角 + 分隔线）负责，见 widgets.py。 */
     QSpinBox::up-button, QDoubleSpinBox::up-button {{
         subcontrol-origin: border;
         subcontrol-position: top right;
@@ -435,20 +438,6 @@ def build_qss(p: Palette) -> str:
     }}
     QSpinBox::down-button:pressed, QDoubleSpinBox::down-button:pressed {{
         background: {rgba(p.accent, 0.22)};
-    }}
-    QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
-        width: 7px; height: 7px;
-        border-left: 1.6px solid {p.text_dim};
-        border-top: 1.6px solid {p.text_dim};
-        transform: rotate(45deg);
-        margin: 2px 0 0 0;
-    }}
-    QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
-        width: 7px; height: 7px;
-        border-left: 1.6px solid {p.text_dim};
-        border-bottom: 1.6px solid {p.text_dim};
-        transform: rotate(-45deg);
-        margin: 0 0 2px 0;
     }}
     QLineEdit#search {{
         background: {rgba(p.text, 0.05) if p.dark else rgba(p.text, 0.04)};

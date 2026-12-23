@@ -34,9 +34,9 @@ from theme import (THEME, build_qss, icon_font_family, qc, rgba,
 from backdrop import BACKDROP, paint_glass
 from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl, StatTile, Tag,
                      Toast, SectionHeading, Divider, StatusBadge, ProgressBar,
-                     ScoreRing, HelpIcon, GlyphIcon, IconButton)
+                     ScoreRing, HelpIcon, GlyphIcon, IconButton, ArrowSpinBox)
 
-APP_VERSION = "1.4.3"
+APP_VERSION = "1.4.4"
 
 LOG_KEEP_DAYS = 7       # 日志保留天数：启动时清理更早的日志
 LOG_ROTATE_SIZE = 1 << 20  # batch.log 超过 1MB 时轮转为 batch.log.old
@@ -733,7 +733,7 @@ class MainWindow(QWidget):
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        ico = GlyphIcon("folder", 16, "muted")
+        ico = GlyphIcon("folder", 18, "")
         row.addWidget(ico, 0, Qt.AlignVCenter)
         self.path_edit = QLineEdit()
         self.path_edit.setPlaceholderText("选择 txt / docx / pdf / epub / html / md / json 文件…")
@@ -1163,7 +1163,7 @@ class MainWindow(QWidget):
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        ico = GlyphIcon("folder", 16, "muted")
+        ico = GlyphIcon("folder", 18, "")
         row.addWidget(ico, 0, Qt.AlignVCenter)
         self.batch_dir_edit = QLineEdit()
         self.batch_dir_edit.setPlaceholderText("选择包含大量小说的文件夹…")
@@ -1184,7 +1184,7 @@ class MainWindow(QWidget):
             "断点续跑", self.sw_resume,
             "批量中断后再次开始时，跳过已处理成功的文件，从上次未完成的位置继续。"))
         opt_row.addWidget(QLabel("并发数"))
-        self.workers_spin = QSpinBox()
+        self.workers_spin = ArrowSpinBox()
         self.workers_spin.setRange(1, 16)
         self.workers_spin.setValue(self.cfg.get("processing", {}).get("max_workers", 4))
         self.workers_spin.setFixedWidth(70)
