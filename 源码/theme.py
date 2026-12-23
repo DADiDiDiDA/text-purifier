@@ -320,8 +320,8 @@ def build_qss(p: Palette) -> str:
         background: {p.accent};
         color: {p.accent_on};
         font-weight: 600;
-        padding: 7px 20px;
-        min-height: 26px;
+        padding: 6px 18px;
+        min-height: 24px;
         border-radius: {_px_radius(btn_radius(p))};
     }}
     QPushButton#primary:hover {{ background: {p.accent_hover}; }}
@@ -332,8 +332,8 @@ def build_qss(p: Palette) -> str:
         background: {rgba(p.accent, 0.15)};
         color: {p.accent};
         border: 1px solid {rgba(p.accent, 0.16)};
-        padding: 5px 16px;
-        min-height: 22px;
+        padding: 4px 13px;
+        min-height: 20px;
     }}
     QPushButton#soft:hover {{ background: {rgba(p.accent, 0.24)}; border: 1px solid {rgba(p.accent, 0.30)}; }}
     QPushButton#soft:disabled {{ background: {rgba(p.text, 0.05)}; color: {p.text_muted}; }}
@@ -343,8 +343,8 @@ def build_qss(p: Palette) -> str:
         border: 1px solid {rgba(p.accent, 0.30)};
         color: {p.accent};
         font-weight: 600;
-        padding: 5px 16px;
-        min-height: 22px;
+        padding: 5px 13px;
+        min-height: 20px;
     }}
     QPushButton#tonal:hover {{
         background: {rgba(p.accent, 0.19)};
@@ -367,8 +367,8 @@ def build_qss(p: Palette) -> str:
     QPushButton#ghost {{
         background: {rgba(p.text, 0.055)};
         border: 1px solid {rgba(p.border, 0.10)};
-        padding: 5px 16px;
-        min-height: 22px;
+        padding: 4px 13px;
+        min-height: 20px;
     }}
     QPushButton#ghost:hover {{ background: {rgba(p.text, 0.11)}; }}
 
@@ -376,8 +376,8 @@ def build_qss(p: Palette) -> str:
         background: {rgba(p.danger, 0.16)};
         color: {p.danger};
         border: 1px solid {rgba(p.danger, 0.18)};
-        padding: 5px 16px;
-        min-height: 22px;
+        padding: 4px 13px;
+        min-height: 20px;
     }}
     QPushButton#danger:hover {{ background: {rgba(p.danger, 0.26)}; }}
 

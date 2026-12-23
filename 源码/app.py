@@ -29,14 +29,14 @@ from core.batch import BatchProcessor, scan_folder
 from core.models import BlockKind
 from core.parsers import SUPPORTED
 from core.rules import SCENE_TEMPLATES, RuleSet
-from theme import (THEME, build_qss, glyph_font, icon_font_family, GLYPH, qc, rgba,
+from theme import (THEME, build_qss, icon_font_family, qc, rgba,
                    btn_radius, PRESET_ORDER, PRESET_LABELS, PRESET_HINTS, UI_FONT_FAMILIES)
 from backdrop import BACKDROP, paint_glass
 from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl, StatTile, Tag,
                      Toast, SectionHeading, Divider, StatusBadge, ProgressBar,
-                     ScoreRing, EmptyState, HelpIcon)
+                     ScoreRing, HelpIcon, GlyphIcon, IconButton)
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 
 APP_NAME = "文本净化器"
 APP_USER_MODEL_ID = "TextPurifier.Desktop.1"
@@ -194,7 +194,7 @@ DEFAULT_CONFIG = {
         "whitelist": [], "blacklist": [], "custom_rules": [],
         "rule_overrides": {},
     },
-    "geometry": {"width": 1180, "height": 780},
+    "geometry": {"width": 1180, "height": 780, "x": None, "y": None},
 }
 
 
@@ -336,38 +336,35 @@ class WinBtn(QPushButton):
         return p.text_dim, None
 
     def _paint_glyph(self, painter: QPainter, fg, rect: QRectF):
-        """按类型绘制图形；线条统一 1.4px，视觉粗细一致。"""
-        w, h = rect.width(), rect.height()
+        """按类型绘制图形；四枚图形统一收在 16×16 包围盒内、1.3px 线宽，
+        视觉尺寸均为 ~10-11px，保证三按钮大小一致。"""
         cx, cy = rect.center().x(), rect.center().y()
-        pen = QPen(qc(fg), 1.4)
+        pen = QPen(qc(fg), 1.3)
         pen.setCapStyle(Qt.RoundCap)
         painter.setPen(pen)
         painter.setBrush(Qt.NoBrush)
         if self._kind == "min":
-            # 最小化：一条水平短横线，与最大化矩形的上边同宽（视觉一致）
-            y = cy
-            painter.drawLine(QPointF(cx - w / 2, y), QPointF(cx + w / 2, y))
+            # 最小化：10px 水平短线
+            hw = 5.0
+            painter.drawLine(QPointF(cx - hw, cy), QPointF(cx + hw, cy))
         elif self._kind == "max":
-            # 最大化：描边矩形（右上角留小缺口，符合 Windows 惯例）
-            m = 1.5
-            r = QRectF(cx - w / 2 + m, cy - h / 2 + m, w - 2 * m, h - 2 * m)
-            painter.drawRoundedRect(r, 1.2, 1.2)
+            # 最大化：10×10 描边圆角矩形
+            s = 5.0
+            painter.drawRoundedRect(QRectF(cx - s, cy - s, s * 2, s * 2), 1.5, 1.5)
         elif self._kind == "restore":
-            # 还原：两个错位矩形 —— 后层在右上（只露顶边+右边），前层完整压在左下
-            wb = w * 0.5
-            hb = h * 0.5
-            # 后层（右上偏移）
-            bx = cx + 3.5 - wb / 2
-            by = cy - 3.5 - hb / 2
-            painter.drawLine(QPointF(bx + 1.2, by + 1.2), QPointF(bx + wb - 1.2, by + 1.2))
-            painter.drawLine(QPointF(bx + wb - 1.2, by + 1.2), QPointF(bx + wb - 1.2, by + hb - 1.2))
-            # 前层（左下，完整描边）
-            fx = bx - 3.5
-            fy = by + 3.5
-            painter.drawRoundedRect(QRectF(fx, fy, wb, hb), 1.0, 1.0)
+            # 还原：10×10 双矩形错位（后层右上露顶边+右边，前层完整压在左下）
+            s = 5.0
+            off = 2.2
+            bxl = cx + off - s
+            byl = cy - off - s
+            bl = bxl + 2 * s - 0.8
+            bt = byl + 2 * s - 0.8
+            painter.drawLine(QPointF(bxl + 0.8, byl + 0.6), QPointF(bl - 0.8, byl + 0.6))
+            painter.drawLine(QPointF(bl - 0.8, byl + 0.8), QPointF(bl - 0.8, bt - 0.8))
+            painter.drawRoundedRect(QRectF(bxl - off, byl + off, 2 * s, 2 * s), 1.5, 1.5)
         elif self._kind == "close":
-            # 关闭：X
-            d = min(w, h) * 0.28
+            # 关闭：X，跨度 ±4.2，与 10×10 矩形视觉相当
+            d = 4.2
             painter.drawLine(QPointF(cx - d, cy - d), QPointF(cx + d, cy + d))
             painter.drawLine(QPointF(cx + d, cy - d), QPointF(cx - d, cy + d))
 
@@ -380,8 +377,8 @@ class WinBtn(QPushButton):
             painter.setPen(Qt.NoPen)
             painter.setBrush(bg)
             painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 6, 6)
-        # 三枚图形统一在 18×14 区域居中，保证视觉对齐
-        glyph = QRectF((w - 18) / 2, (h - 14) / 2, 18, 14)
+        # 三枚图形统一在 16×16 区域居中，尺寸一致、视觉对齐
+        glyph = QRectF((w - 16) / 2, (h - 16) / 2, 16, 16)
         self._paint_glyph(painter, fg, glyph)
 
     def enterEvent(self, e):
@@ -426,7 +423,17 @@ class MainWindow(QWidget):
         self.setAttribute(Qt.WA_OpaquePaintEvent, True)
         w = cfg.get("geometry", {}).get("width", 1180)
         h = cfg.get("geometry", {}).get("height", 780)
+        # v1.4.1：无历史位置记录时默认居中于主屏；用户移动过窗口则记住位置
         self.resize(w, h)
+        geo = cfg.get("geometry", {})
+        gx, gy = geo.get("x"), geo.get("y")
+        if gx is not None and gy is not None:
+            self.move(int(gx), int(gy))
+        else:
+            screen = QGuiApplication.primaryScreen()
+            if screen is not None:
+                sg = screen.availableGeometry()
+                self.move(sg.center().x() - w // 2, sg.center().y() - h // 2)
         self.setMinimumSize(980, 640)
         self.setWindowTitle(f"{APP_NAME} v{APP_VERSION}")
         self.setWindowIcon(app_icon())
@@ -464,7 +471,8 @@ class MainWindow(QWidget):
             painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
 
     def mousePressEvent(self, e):
-        if e.button() == Qt.LeftButton and e.position().y() < 44:
+        # 顶栏整条可拖拽（高度 66）
+        if e.button() == Qt.LeftButton and e.position().y() < 66:
             self._drag_pos = e.globalPosition().toPoint() - self.pos()
         super().mousePressEvent(e)
 
@@ -530,7 +538,7 @@ class MainWindow(QWidget):
             ("history", "报告中心", 3),
         ]
         for glyph, text, idx in navs:
-            b = NavButton(GLYPH.get(glyph, ""), text)
+            b = NavButton(glyph, text)   # v1.4.1：传键名，由 NavButton 自绘图标
             b.clicked.connect(lambda _=False, i=idx: self.switch_page(i))
             sl.addWidget(b)
             self.nav_buttons.append(b)
@@ -538,7 +546,7 @@ class MainWindow(QWidget):
         sys_cap = QLabel("系统")
         sys_cap.setObjectName("tp-navcap")
         sl.addWidget(sys_cap)
-        b = NavButton(GLYPH.get("palette", ""), "设置")
+        b = NavButton("settings", "设置")
         b.clicked.connect(lambda _=False: self.switch_page(4))
         sl.addWidget(b)
         self.nav_buttons.append(b)
@@ -577,17 +585,20 @@ class MainWindow(QWidget):
 
         # 顶栏
         topbar = QWidget()
-        topbar.setFixedHeight(56)
+        topbar.setFixedHeight(66)
         tl = QHBoxLayout(topbar)
-        tl.setContentsMargins(22, 0, 10, 0)
+        tl.setContentsMargins(26, 4, 10, 0)
         title_col = QVBoxLayout()
-        title_col.setSpacing(1)
+        title_col.setSpacing(2)
+        # 标题组垂直居中：顶部加等量弹性，视觉上不再贴顶
+        title_col.addStretch(1)
         self.title_label = QLabel("处理中心")
         self.title_label.setObjectName("tp-pagetitle")
         self.subtitle_label = QLabel("选择文件并配置规则，一键完成文本净化")
         self.subtitle_label.setObjectName("tp-pagesub")
         title_col.addWidget(self.title_label)
         title_col.addWidget(self.subtitle_label)
+        title_col.addStretch(1)
         tl.addLayout(title_col)
         tl.addStretch(1)
         btn_min = WinBtn("min")
@@ -683,10 +694,8 @@ class MainWindow(QWidget):
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        ico = QLabel(GLYPH.get("folder", ""))
-        ico.setFont(glyph_font(15))
-        ico.setObjectName("tp-muted-ico")
-        row.addWidget(ico)
+        ico = GlyphIcon("folder", 16, "muted")
+        row.addWidget(ico, 0, Qt.AlignVCenter)
         self.path_edit = QLineEdit()
         self.path_edit.setPlaceholderText("选择 txt / docx / pdf / epub / html / md / json 文件…")
         self.path_edit.setReadOnly(True)
@@ -837,15 +846,15 @@ class MainWindow(QWidget):
         action_row = QHBoxLayout(action_card)
         action_row.setContentsMargins(0, 0, 0, 0)
         action_row.setSpacing(10)
-        self.btn_start = QPushButton(f"{GLYPH.get('play', '')}  开始净化")
-        self.btn_start.setObjectName("primary")
-        self.btn_start.setFixedHeight(42)
-        self.btn_start.setMinimumWidth(150)
+        self.btn_start = IconButton("play", "开始净化", "primary")
+        self.btn_start.setFixedHeight(40)
+        self.btn_start.setMinimumWidth(128)
+        self.btn_start.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_start.clicked.connect(self._start_process)
         action_row.addWidget(self.btn_start)
-        self.btn_preview = QPushButton(f"{GLYPH.get('view', '')}  文本预览")
-        self.btn_preview.setObjectName("tonal")
-        self.btn_preview.setFixedHeight(42)
+        self.btn_preview = IconButton("view", "文本预览", "tonal")
+        self.btn_preview.setFixedHeight(40)
+        self.btn_preview.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         self.btn_preview.clicked.connect(self._preview_text)
         action_row.addWidget(self.btn_preview)
         self.progress_label = QLabel("就绪")
@@ -869,7 +878,7 @@ class MainWindow(QWidget):
 
         return page
 
-    def _toggle_row(self, label, switch, help: str = ""):
+    def _toggle_row(self, label, switch, help: str = "", compact: bool = False):
         w = QWidget()
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
@@ -879,8 +888,16 @@ class MainWindow(QWidget):
         h.addWidget(lbl)
         if help:
             h.addWidget(HelpIcon(help))
-        h.addStretch(1)
-        h.addWidget(switch)
+        if compact:
+            # 紧凑模式：标签定宽不拉伸，问号+开关紧跟标签左对齐，
+            # 多余空间留在行尾形成两列均衡留白（不再被 QLabel 可拉伸性推到列尾）
+            lbl.setMinimumWidth(104)
+            lbl.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            h.setSpacing(5)
+            h.addWidget(switch)
+        else:
+            h.addStretch(1)
+            h.addWidget(switch)
         return w
 
     # ---------- 页面2：规则配置 ----------
@@ -909,8 +926,7 @@ class MainWindow(QWidget):
         hint.setObjectName("tp-hint")
         top.addWidget(hint)
         top.addStretch(1)
-        btn_reset = QPushButton(f"{GLYPH.get('refresh', '')}  恢复默认")
-        btn_reset.setObjectName("ghost")
+        btn_reset = IconButton("refresh", "恢复默认", "ghost")
         btn_reset.clicked.connect(self._reset_rules)
         top.addWidget(btn_reset)
         cl.addLayout(top)
@@ -1038,10 +1054,9 @@ class MainWindow(QWidget):
             # 分类标题行：图标 + 名称 + 数量徽章
             head = QHBoxLayout()
             head.setSpacing(8)
-            ic = QLabel(GLYPH.get(glyph, ""))
-            ic.setFont(glyph_font(13))
-            ic.setObjectName("tp-accent-ico")
-            head.addWidget(ic)
+            ic = GlyphIcon(glyph, 16, "accent")
+            ic.setStyleSheet("background: transparent;")
+            head.addWidget(ic, 0, Qt.AlignVCenter)
             cat_lbl = QLabel(cat_name)
             cat_lbl.setObjectName("tp-cat")
             head.addWidget(cat_lbl)
@@ -1050,19 +1065,21 @@ class MainWindow(QWidget):
             head.addWidget(badge)
             head.addStretch(1)
             self.rule_layout.addLayout(head)
-            # 每行两个
-            for i in range(0, len(specs), 2):
-                row = QHBoxLayout()
-                row.setSpacing(24)
-                row.setContentsMargins(22, 0, 0, 0)
-                for spec in specs[i:i + 2]:
-                    sw = ToggleSwitch(overrides.get(spec.id, rules.is_enabled(spec.id)))
-                    self.rule_switches[spec.id] = sw
-                    row.addWidget(self._toggle_row(
-                        spec.name, sw, RULE_HELP.get(spec.id, "当前模板对该规则的默认说明。")))
-                row.addStretch(1)
-                self.rule_layout.addLayout(row)
-            self.rule_layout.addSpacing(4)
+            # 规则项：QGridLayout 双列，两列均分宽度、开关对齐列右缘（消除行尾空白）
+            from PySide6.QtWidgets import QGridLayout
+            grid = QGridLayout()
+            grid.setSpacing(8)
+            grid.setColumnStretch(0, 1)
+            grid.setColumnStretch(1, 1)
+            for i, spec in enumerate(specs):
+                sw = ToggleSwitch(overrides.get(spec.id, rules.is_enabled(spec.id)))
+                self.rule_switches[spec.id] = sw
+                grid.addWidget(self._toggle_row(
+                    spec.name, sw,
+                    RULE_HELP.get(spec.id, "当前模板对该规则的默认说明。"), compact=True),
+                    i // 2, i % 2)
+            self.rule_layout.addLayout(grid)
+            self.rule_layout.addSpacing(8)
 
     def _reset_rules(self):
         self.cfg.setdefault("processing", {})["rule_overrides"] = {}
@@ -1106,10 +1123,8 @@ class MainWindow(QWidget):
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        ico = QLabel(GLYPH.get("folder", ""))
-        ico.setFont(glyph_font(15))
-        ico.setObjectName("tp-muted-ico")
-        row.addWidget(ico)
+        ico = GlyphIcon("folder", 16, "muted")
+        row.addWidget(ico, 0, Qt.AlignVCenter)
         self.batch_dir_edit = QLineEdit()
         self.batch_dir_edit.setPlaceholderText("选择包含大量小说的文件夹…")
         self.batch_dir_edit.setReadOnly(True)
@@ -1142,8 +1157,7 @@ class MainWindow(QWidget):
 
         action = QHBoxLayout()
         action.setSpacing(10)
-        self.btn_batch_start = QPushButton(f"{GLYPH.get('rocket', '')}  开始批量处理")
-        self.btn_batch_start.setObjectName("primary")
+        self.btn_batch_start = IconButton("rocket", "开始批量处理", "primary")
         self.btn_batch_start.setFixedHeight(40)
         self.btn_batch_start.clicked.connect(self._start_batch)
         action.addWidget(self.btn_batch_start)
@@ -1210,10 +1224,10 @@ class MainWindow(QWidget):
 
         metrics = QHBoxLayout()
         metrics.setSpacing(12)
-        self.stat_chapters = StatTile("章节数", "--", p.accent, GLYPH.get("document", ""))
-        self.stat_words = StatTile("总字数", "--", p.success, GLYPH.get("chart", ""))
-        self.stat_hits = StatTile("命中规则", "--", p.warning, GLYPH.get("sparkle", ""))
-        self.stat_dup = StatTile("重复率", "--", p.danger, GLYPH.get("refresh", ""))
+        self.stat_chapters = StatTile("章节数", "--", p.accent, "document")
+        self.stat_words = StatTile("总字数", "--", p.success, "chart")
+        self.stat_hits = StatTile("命中规则", "--", p.warning, "sparkle")
+        self.stat_dup = StatTile("重复率", "--", p.danger, "refresh")
         for s in (self.stat_chapters, self.stat_words, self.stat_hits, self.stat_dup):
             c = Card()
             c.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
@@ -1243,8 +1257,7 @@ class MainWindow(QWidget):
         lay.addWidget(card, 1)
 
         btn_row = QHBoxLayout()
-        b1 = QPushButton(f"{GLYPH.get('folder', '')}  打开输出文件夹")
-        b1.setObjectName("soft")
+        b1 = IconButton("folder", "打开输出文件夹", "soft")
         b1.clicked.connect(self._open_output)
         btn_row.addWidget(b1)
         btn_row.addStretch(1)
@@ -1414,8 +1427,7 @@ class MainWindow(QWidget):
         c2.addWidget(info)
         ocr_row = QHBoxLayout()
         ocr_row.setSpacing(10)
-        self.btn_ocr_check = QPushButton(f"{GLYPH.get('search', '')}  检测 OCR 引擎")
-        self.btn_ocr_check.setObjectName("soft")
+        self.btn_ocr_check = IconButton("search", "检测 OCR 引擎", "soft")
         self.btn_ocr_check.clicked.connect(self._check_ocr)
         ocr_row.addWidget(self.btn_ocr_check)
         self.ocr_status = QLabel("未检测")
@@ -1815,7 +1827,8 @@ class MainWindow(QWidget):
             self.worker.terminate()
         if self.batch_worker and self.batch_worker.isRunning():
             self.batch_worker.terminate()
-        self.cfg["geometry"] = {"width": self.width(), "height": self.height()}
+        self.cfg["geometry"] = {"width": self.width(), "height": self.height(),
+                                "x": self.x(), "y": self.y()}
         save_config(self.cfg)
         e.accept()
 

@@ -7,14 +7,208 @@ v1.2.0 视觉重构：更强的层次、细腻的动效与状态反馈，API 保
 
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import (QEvent, QPoint, QPointF, QPropertyAnimation, QRect, QRectF,
                             QSize, Qt, QTimer, QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QLinearGradient, QPainter,
-                           QPainterPath, QPen)
+from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QLinearGradient,
+                           QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
                                QPushButton, QSizePolicy, QToolTip, QVBoxLayout, QWidget)
 
 from theme import (THEME, card_color, glyph_font, qc, rgba, btn_radius, UI_FONT_FAMILIES)
+
+
+def draw_glyph(painter: QPainter, key: str, color, cx: float, cy: float,
+               s: float, width: float = 1.8, extra: dict | None = None):
+    """公共自绘图标：以 (cx,cy) 为中心、s 为半宽基准绘制描边/填充图标。
+
+    被 GlyphIcon、IconButton、NavButton 等处复用，保证全应用图标粗细一致。
+    extra 预留扩展（当前未用）。
+    """
+    pen = QPen(qc(color, 0.95), width)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.NoBrush)
+
+    if key in ("play", "view_play"):
+        # 播放三角形：描边折线（视觉与描边图标体系一致）
+        path = QPainterPath()
+        path.moveTo(cx - s * 0.85, cy - s * 0.95)
+        path.lineTo(cx + s * 0.95, cy)
+        path.lineTo(cx - s * 0.85, cy + s * 0.95)
+        path.closeSubpath()
+        painter.drawPath(path)
+    elif key == "view":
+        # 眼睛：外轮廓 + 瞳孔
+        painter.drawArc(QRectF(cx - s, cy - s * 0.72, s * 2, s * 1.44), 20 * 16, 320 * 16)
+        painter.setBrush(qc(color, 0.9))
+        painter.drawEllipse(QRectF(cx - s * 0.28, cy - s * 0.28, s * 0.56, s * 0.56))
+        painter.setBrush(Qt.NoBrush)
+    elif key == "folder":
+        painter.drawRoundedRect(QRectF(cx - s, cy - s * 0.72, s * 2, s * 1.44), 1.6, 1.6)
+        painter.drawRoundedRect(QRectF(cx - s, cy - s * 0.5, s * 2, s * 1.4), 1.4, 1.4)
+        painter.drawLine(QPointF(cx - s * 0.7, cy - s * 0.72), QPointF(cx - s * 0.1, cy - s * 1.0))
+    elif key == "document":
+        painter.drawRoundedRect(QRectF(cx - s * 0.78, cy - s, s * 1.56, s * 2), 1.4, 1.4)
+        painter.drawLine(QPointF(cx - s * 0.35, cy - s * 0.5), QPointF(cx + s * 0.35, cy - s * 0.5))
+        painter.drawLine(QPointF(cx - s * 0.35, cy), QPointF(cx + s * 0.35, cy))
+        painter.drawLine(QPointF(cx - s * 0.35, cy + s * 0.5), QPointF(cx + s * 0.2, cy + s * 0.5))
+    elif key == "chart":
+        painter.drawLine(QPointF(cx - s, cy + s * 0.8), QPointF(cx - s * 0.45, cy + s * 0.8))
+        painter.drawLine(QPointF(cx - s * 0.45, cy + s * 0.8), QPointF(cx - s * 0.45, cy - s * 0.2))
+        painter.drawLine(QPointF(cx - s * 0.45, cy - s * 0.2), QPointF(cx, cy - s * 0.2))
+        painter.drawLine(QPointF(cx, cy - s * 0.2), QPointF(cx, cy + s * 0.8))
+        painter.drawLine(QPointF(cx, cy + s * 0.8), QPointF(cx + s * 0.55, cy + s * 0.8))
+        painter.drawLine(QPointF(cx + s * 0.55, cy + s * 0.8), QPointF(cx + s * 0.55, cy + s * 0.15))
+        painter.drawLine(QPointF(cx + s * 0.55, cy + s * 0.15), QPointF(cx + s, cy + s * 0.15))
+        painter.drawLine(QPointF(cx + s, cy + s * 0.15), QPointF(cx + s, cy + s * 0.8))
+    elif key == "sparkle":
+        for ang in (0, 72, 144, 216, 288):
+            a = math.radians(ang - 90)
+            px_, py_ = cx + math.cos(a) * s * 0.62, cy + math.sin(a) * s * 0.62
+            painter.drawLine(QPointF(px_, py_),
+                             QPointF(cx + math.cos(a) * s * 1.1, cy + math.sin(a) * s * 1.1))
+        painter.setBrush(qc(color))
+        painter.drawEllipse(QRectF(cx - 1.3, cy - 1.3, 2.6, 2.6))
+        painter.setBrush(Qt.NoBrush)
+    elif key == "refresh":
+        painter.drawArc(QRectF(cx - s, cy - s, s * 2, s * 2), 30 * 16, 290 * 16)
+        painter.drawLine(QPointF(cx - s * 0.95, cy - s * 0.3), QPointF(cx - s * 0.42, cy - s * 0.95))
+        painter.drawLine(QPointF(cx - s * 0.42, cy - s * 0.95), QPointF(cx - s * 0.05, cy - s * 0.62))
+    elif key == "search":
+        painter.drawEllipse(QRectF(cx - s * 0.7, cy - s * 0.7, s * 1.4, s * 1.4))
+        painter.drawLine(QPointF(cx + s * 0.45, cy + s * 0.45), QPointF(cx + s, cy + s))
+    elif key == "funnel":
+        painter.drawLine(QPointF(cx - s, cy - s * 0.5), QPointF(cx + s, cy - s * 0.5))
+        painter.drawLine(QPointF(cx - s * 0.55, cy - s * 0.15), QPointF(cx + s * 0.55, cy - s * 0.15))
+        painter.drawLine(QPointF(cx - s * 0.2, cy + s * 0.2), QPointF(cx + s * 0.2, cy + s * 0.2))
+        painter.drawLine(QPointF(cx, cy + s * 0.2), QPointF(cx, cy + s * 0.8))
+    elif key == "edit":
+        painter.drawLine(QPointF(cx - s * 0.8, cy + s * 0.8), QPointF(cx - s * 0.2, cy + s * 0.5))
+        painter.drawLine(QPointF(cx - s * 0.2, cy + s * 0.5), QPointF(cx + s * 0.9, cy - s * 0.8))
+        painter.drawLine(QPointF(cx + s * 0.9, cy - s * 0.8), QPointF(cx + s * 0.45, cy - s * 1.0))
+        painter.drawLine(QPointF(cx + s * 0.45, cy - s * 1.0), QPointF(cx - s * 0.65, cy + s * 0.35))
+    elif key == "check":
+        painter.drawLine(QPointF(cx - s * 0.9, cy), QPointF(cx - s * 0.25, cy + s * 0.6))
+        painter.drawLine(QPointF(cx - s * 0.25, cy + s * 0.6), QPointF(cx + s * 0.9, cy - s * 0.65))
+    elif key == "download":
+        painter.drawLine(QPointF(cx, cy - s * 0.85), QPointF(cx, cy + s * 0.6))
+        painter.drawLine(QPointF(cx - s * 0.5, cy + s * 0.15), QPointF(cx, cy + s * 0.6))
+        painter.drawLine(QPointF(cx + s * 0.5, cy + s * 0.15), QPointF(cx, cy + s * 0.6))
+        painter.drawLine(QPointF(cx - s * 0.8, cy + s * 0.9), QPointF(cx + s * 0.8, cy + s * 0.9))
+    elif key == "rocket":
+        painter.drawEllipse(QRectF(cx - s * 0.5, cy - s * 0.6, s, s * 1.1))
+        painter.drawLine(QPointF(cx - s * 0.35, cy + s * 0.1), QPointF(cx - s * 0.8, cy + s * 0.9))
+        painter.drawLine(QPointF(cx + s * 0.35, cy + s * 0.1), QPointF(cx + s * 0.8, cy + s * 0.9))
+        painter.drawLine(QPointF(cx - s * 0.2, cy + s * 0.5), QPointF(cx, cy + s * 0.95))
+        painter.drawLine(QPointF(cx + s * 0.2, cy + s * 0.5), QPointF(cx, cy + s * 0.95))
+    else:
+        painter.drawEllipse(QRectF(cx - s, cy - s, s * 2, s * 2))
+        painter.setBrush(qc(color))
+        painter.drawEllipse(QRectF(cx - 1.2, cy - 1.2, 2.4, 2.4))
+        painter.setBrush(Qt.NoBrush)
+
+
+class GlyphIcon(QWidget):
+    """自绘小图标（QPainter 描边 1.8px，替代纤细的字体码点图标）。
+
+    用于规则分类标题、文件输入行、统计卡等装饰性图标，视觉粗细统一。
+    支持键名：folder / document / chart / sparkle / refresh / search / funnel /
+    edit / check / download / rocket / play / view。
+    color 取值：""=主题强调色，'muted'=次要文字色，或具体 "#RRGGBB"。
+    """
+
+    def __init__(self, key: str, size: int = 16, color: str = "", parent=None):
+        super().__init__(parent)
+        self.key = key
+        self._color = color
+        self.setFixedSize(size, size)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+
+    def set_color(self, color: str):
+        self._color = color
+        self.update()
+
+    def refresh_theme(self):
+        self.update()
+
+    def _resolved(self):
+        p = THEME.p
+        if self._color == "muted":
+            return p.text_muted
+        if self._color.startswith("#"):
+            return self._color
+        return p.accent
+
+    def paintEvent(self, e):
+        col = self._resolved()
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        w = self.width()
+        draw_glyph(painter, self.key, col, w / 2, w / 2, w * 0.24)
+
+
+class IconButton(QPushButton):
+    """带自绘图标的主按钮（primary/tonal/soft/ghost）——替代字体码点图标。
+
+    图标用 QPainter 画进 QPixmap 后经 setIcon 交给 QSS 渲染：由按钮样式自动
+    完成「图标 + 文字」的排布与垂直居中，文字仍走 ClearType，不会产生叠影。
+    图标色随按钮类型与可用状态自动取：primary→accent_on，tonal/soft→accent，
+    ghost/默认→text，禁用→text_muted。主题切换时 refresh_theme 重建图标。
+
+    用法：
+        IconButton("play", "开始净化", "primary")
+    """
+
+    def __init__(self, icon_key: str | None, text: str, kind: str = "", parent=None):
+        super().__init__(text, parent)
+        self.icon_key = icon_key
+        if kind:
+            self.setObjectName(kind)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setIconSize(QSize(16, 16))
+        self._apply_icon()
+
+    def set_icon(self, key: str | None):
+        self.icon_key = key
+        self._apply_icon()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.EnabledChange:
+            self._apply_icon()
+
+    def refresh_theme(self):
+        self._apply_icon()
+
+    def _icon_color(self) -> QColor:
+        p = THEME.p
+        name = self.objectName()
+        if not self.isEnabled():
+            return qc(p.text_muted)
+        if name == "primary":
+            return qc(p.accent_on)
+        if name in ("tonal", "soft"):
+            return qc(p.accent)
+        return qc(p.text)
+
+    def _apply_icon(self):
+        if not self.icon_key:
+            self.setIcon(QIcon())
+            return
+        # 2x 画布（32px）绘制，setIconSize(16) 时缩放显示 → 线宽需按 2x 放大
+        # （否则 16px 显示下笔画会缩成 1.1px，反而比字体图标更细）
+        size = 32
+        pm = QPixmap(size, size)
+        pm.fill(Qt.transparent)
+        painter = QPainter(pm)
+        painter.setRenderHint(QPainter.Antialiasing)
+        draw_glyph(painter, self.icon_key, self._icon_color(), size / 2.0, size / 2.0,
+                   size * 0.24, width=3.6)
+        painter.end()
+        self.setIcon(QIcon(pm))
 
 
 class Card(QFrame):
@@ -81,7 +275,15 @@ class Card(QFrame):
 
 
 class NavButton(QWidget):
-    """侧栏导航按钮：左侧强调指示条 + 图标 + 文字，选中态高亮。"""
+    """侧栏导航按钮：左侧自绘图标 + 文字，选中态高亮 + 指示条。
+
+    v1.4.1：图标由字体码点（Segoe 图标字体，笔画细且报告中心等字形渲染异常）
+    改为 QPainter 自绘，统一 1.7px 描边，与窗口按钮图形风格一致。
+    """
+
+    # 8 方向单位向量（角度 45° 递增），用于齿轮齿等放射状绘制
+    _CS = [(1, 0), (0.707, 0.707), (0, 1), (-0.707, 0.707),
+           (-1, 0), (-0.707, -0.707), (0, -1), (0.707, -0.707)]
     clicked = Signal()
 
     def __init__(self, glyph: str, text: str, parent=None):
@@ -93,14 +295,10 @@ class NavButton(QWidget):
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(42)
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 0, 10, 0)
+        lay.setContentsMargins(40, 0, 10, 0)   # 左侧 40px：14 留白 + 18 图标 + 8 间距
         lay.setSpacing(11)
-        self.icon_label = QLabel(glyph)
-        self.icon_label.setFont(glyph_font(17))
-        self.icon_label.setFixedWidth(22)
         self.text_label = QLabel(text)
         self.text_label.setObjectName("navtext")
-        lay.addWidget(self.icon_label)
         lay.addWidget(self.text_label, 1)
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setObjectName("navbtn")
@@ -124,7 +322,6 @@ class NavButton(QWidget):
                 QWidget#navbtn {{ background: {bg}; border-radius: 10px; }}
                 QLabel#navtext {{ color: {p.accent}; font-weight: 600; font-size: 14px; }}
             """)
-            self.icon_label.setStyleSheet(f"color: {p.accent};")
         else:
             bg = rgba(p.text, 0.08) if self._hover else "transparent"
             col = p.text if self._hover else p.text_dim
@@ -132,18 +329,80 @@ class NavButton(QWidget):
                 QWidget#navbtn {{ background: {bg}; border-radius: 10px; }}
                 QLabel#navtext {{ color: {col}; font-size: 14px; }}
             """)
-            self.icon_label.setStyleSheet(f"color: {col};")
+
+    # ------------------------------------------------------------------ 自绘图标
+    def _icon_color(self):
+        p = THEME.p
+        return qc(p.accent if self._active else (p.text if self._hover else p.text_dim))
+
+    def _paint_icon(self, painter: QPainter, color: QColor, r: QRectF):
+        """按 glyph 自绘 18×18 图标；统一 1.7px 描边、圆角连接。"""
+        cx, cy = r.center().x(), r.center().y()
+        pen = QPen(color, 1.7)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+
+        if self.glyph in ("home", "compass"):
+            # 屋顶 + 房体
+            painter.drawLine(QPointF(cx - 6.5, cy - 1.5), QPointF(cx, cy - 6.0))
+            painter.drawLine(QPointF(cx, cy - 6.0), QPointF(cx + 6.5, cy - 1.5))
+            painter.drawRoundedRect(QRectF(cx - 4.6, cy - 1.8, 9.2, 6.0), 1.0, 1.0)
+        elif self.glyph == "apps":
+            # 2×2 网格
+            s = 5.2
+            for dx in (-1, 1):
+                for dy in (-1, 1):
+                    painter.drawRoundedRect(
+                        QRectF(cx + dx * 1.7 - s / 2, cy + dy * 1.7 - s / 2, s, s), 1.2, 1.2)
+        elif self.glyph in ("settings", "palette"):
+            # 齿轮：外圆 + 放射齿 + 中心点（palette 走设置页入口，视觉近似齿轮）
+            r_out = 5.4
+            painter.drawEllipse(QRectF(cx - r_out, cy - r_out, r_out * 2, r_out * 2))
+            for rx, ry in self._CS:
+                painter.drawLine(
+                    QPointF(cx + rx * 3.9, cy + ry * 3.9),
+                    QPointF(cx + rx * 7.2, cy + ry * 7.2))
+            painter.setBrush(color)
+            painter.drawEllipse(QRectF(cx - 1.1, cy - 1.1, 2.2, 2.2))
+            painter.setBrush(Qt.NoBrush)
+        elif self.glyph == "history":
+            # 时钟：外圆 + 时针分针 + 中心点
+            painter.drawEllipse(QRectF(cx - 6.3, cy - 6.3, 12.6, 12.6))
+            painter.drawLine(QPointF(cx, cy - 4.0), QPointF(cx, cy))
+            painter.drawLine(QPointF(cx, cy), QPointF(cx + 3.4, cy - 0.2))
+            painter.setBrush(color)
+            painter.drawEllipse(QRectF(cx - 1.0, cy - 1.0, 2.0, 2.0))
+            painter.setBrush(Qt.NoBrush)
+        elif self.glyph == "brush":
+            # 画笔提示（OCR/去污类）
+            painter.drawLine(QPointF(cx - 5.0, cy + 5.0), QPointF(cx + 2.0, cy - 4.6))
+            painter.drawLine(QPointF(cx - 1.0, cy - 1.6), QPointF(cx + 1.4, cy + 0.8))
+            painter.setBrush(color)
+            painter.drawEllipse(QRectF(cx + 1.4, cy - 5.2, 3.0, 3.0))
+            painter.setBrush(Qt.NoBrush)
+        else:
+            # 兜底：圆 + 中心点
+            painter.drawEllipse(QRectF(cx - 5.5, cy - 5.5, 11, 11))
+            painter.setBrush(color)
+            painter.drawEllipse(QRectF(cx - 1.2, cy - 1.2, 2.4, 2.4))
+            painter.setBrush(Qt.NoBrush)
 
     def paintEvent(self, e):
         super().paintEvent(e)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        # 左侧图标：14px 左边距处，18×18 垂直居中
+        icon_rect = QRectF(14, (self.height() - 18) / 2, 18, 18)
+        self._paint_icon(painter, self._icon_color(), icon_rect)
         if self._active:
             p = THEME.p
-            painter = QPainter(self)
-            painter.setRenderHint(QPainter.Antialiasing)
             h = 20
             y = (self.height() - h) / 2
             path = QPainterPath()
             path.addRoundedRect(QRectF(2, y, 3, h), 1.5, 1.5)
+            painter.setPen(Qt.NoPen)
             painter.fillPath(path, qc(p.accent))
 
     def enterEvent(self, e):
@@ -289,7 +548,7 @@ class SegmentedControl(QFrame):
 
 
 class StatTile(QWidget):
-    """统计数字卡片：大数字 + 标签 + 可选图标。"""
+    """统计数字卡片：大数字 + 标签 + 可选自绘图标（glyph 传图标键名）。"""
     def __init__(self, label: str, value: str, accent: str = "", glyph: str = "", parent=None):
         super().__init__(parent)
         self._accent = accent
@@ -301,10 +560,10 @@ class StatTile(QWidget):
         self.value_label = QLabel(value)
         self._icon_label = None
         if glyph:
-            ic = QLabel(glyph)
-            ic.setFont(glyph_font(18))
+            ic = GlyphIcon(glyph, 18, accent or "accent")
             self._icon_label = ic
-            top.addWidget(ic)
+            ic.setStyleSheet("background: transparent;")
+            top.addWidget(ic, 0, Qt.AlignTop)
         lay.addLayout(top)
         self.name_label = QLabel(label)
         lay.addWidget(self.name_label)
@@ -316,9 +575,8 @@ class StatTile(QWidget):
         self.value_label.setStyleSheet(
             f"font-size: 28px; font-weight: 700; color: {c};"
             f'font-family: "{UI_FONT_FAMILIES[0]}", "{UI_FONT_FAMILIES[1]}"; background: transparent;')
-        if self._icon_label is not None:
-            self._icon_label.setStyleSheet(
-                f"color: {rgba(self._accent or p.accent, 0.55)}; background: transparent;")
+        if self._icon_label is not None and hasattr(self._icon_label, "refresh_theme"):
+            self._icon_label.refresh_theme()
         self.name_label.setStyleSheet(
             f"font-size: 12px; color: {p.text_muted}; background: transparent;")
         # 主题切换时保持数字在左：重建布局顺序
@@ -331,7 +589,7 @@ class StatTile(QWidget):
         top.addWidget(self.value_label)
         top.addStretch(1)
         if self._icon_label is not None:
-            top.addWidget(self._icon_label)
+            top.addWidget(self._icon_label, 0, Qt.AlignTop)
 
     def set_value(self, v: str):
         self.value_label.setText(str(v))
