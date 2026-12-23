@@ -110,6 +110,15 @@ class BatchProcessor:
         if not self.log_path:
             return
         with self._lock:
+            # 单文件超过 1MB 时轮转为 .old（只留一份旧档），避免无限增长
+            try:
+                if os.path.exists(self.log_path) and os.path.getsize(self.log_path) >= (1 << 20):
+                    old = self.log_path + ".old"
+                    if os.path.exists(old):
+                        os.remove(old)
+                    os.replace(self.log_path, old)
+            except OSError:
+                pass
             with open(self.log_path, "a", encoding="utf-8") as f:
                 f.write(msg + "\n")
 

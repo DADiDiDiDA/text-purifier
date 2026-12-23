@@ -36,7 +36,10 @@ from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl, StatTile, 
                      Toast, SectionHeading, Divider, StatusBadge, ProgressBar,
                      ScoreRing, HelpIcon, GlyphIcon, IconButton)
 
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.4.3"
+
+LOG_KEEP_DAYS = 7       # 日志保留天数：启动时清理更早的日志
+LOG_ROTATE_SIZE = 1 << 20  # batch.log 超过 1MB 时轮转为 batch.log.old
 
 APP_NAME = "文本净化器"
 APP_USER_MODEL_ID = "TextPurifier.Desktop.1"
@@ -158,6 +161,42 @@ def app_root() -> str:
 
 
 ROOT = app_root()
+
+
+def prune_old_logs():
+    """启动时清理 config/ 下超过保留期（默认 7 天）的日志文件。
+
+    batch.log 追加写入会持续增长，仅按时间清理无法约束常写文件，
+    因此这里同时把体积超限（>=1MB）的 batch.log 轮转为 batch.log.old
+    （只保留一份旧档，启动时同步清理更早的 .old）。
+    """
+    log_dir = os.path.join(ROOT, "config")
+    if not os.path.isdir(log_dir):
+        return
+    cutoff = time.time() - LOG_KEEP_DAYS * 86400
+    for fn in os.listdir(log_dir):
+        if not (fn.endswith(".log") or fn.endswith(".log.old")):
+            continue
+        path = os.path.join(log_dir, fn)
+        try:
+            st = os.stat(path)
+        except OSError:
+            continue
+        # 过期日志直接删除（含 .old）
+        if st.st_mtime < cutoff:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        # batch.log 过大时轮转；若已存在 .old 则先覆盖轮换
+        elif fn == "batch.log" and st.st_size >= LOG_ROTATE_SIZE:
+            old = path + ".old"
+            try:
+                if os.path.exists(old):
+                    os.remove(old)
+                os.replace(path, old)
+            except OSError:
+                pass
 CONFIG_PATH = os.path.join(ROOT, CONFIG_PATH)
 OUTPUT_DIR = os.path.join(ROOT, OUTPUT_DIR)
 
@@ -1898,6 +1937,7 @@ def _setup_default_font(app):
 
 
 def main():
+    prune_old_logs()
     if "--selftest" in sys.argv:
         sys.exit(run_selftest())
     if sys.platform == "win32":
