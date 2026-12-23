@@ -404,6 +404,52 @@ def build_qss(p: Palette) -> str:
     QLineEdit:hover, QSpinBox:hover {{ border: 1px solid {rgba(p.border, 0.26)}; }}
     QLineEdit:focus:hover, QSpinBox:focus:hover {{ border: 1px solid {rgba(p.accent, 0.72)}; }}
     QLineEdit:read-only {{ color: {p.text_dim}; }}
+
+    /* QSpinBox 上下箭头按钮：显式上下排列（各占右侧一半高度），带悬停反馈 */
+    QSpinBox::up-button, QDoubleSpinBox::up-button {{
+        subcontrol-origin: border;
+        subcontrol-position: top right;
+        width: 20px;
+        height: 16px;
+        border-left: 1px solid {rgba(p.border, 0.16)};
+        border-top-right-radius: {_px_radius(field_radius(p) - 1)};
+        background: {rgba(p.text, 0.030)};
+    }}
+    QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover {{
+        background: {rgba(p.accent, 0.12)};
+    }}
+    QSpinBox::up-button:pressed, QDoubleSpinBox::up-button:pressed {{
+        background: {rgba(p.accent, 0.22)};
+    }}
+    QSpinBox::down-button, QDoubleSpinBox::down-button {{
+        subcontrol-origin: border;
+        subcontrol-position: bottom right;
+        width: 20px;
+        height: 16px;
+        border-left: 1px solid {rgba(p.border, 0.16)};
+        border-bottom-right-radius: {_px_radius(field_radius(p) - 1)};
+        background: {rgba(p.text, 0.030)};
+    }}
+    QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
+        background: {rgba(p.accent, 0.12)};
+    }}
+    QSpinBox::down-button:pressed, QDoubleSpinBox::down-button:pressed {{
+        background: {rgba(p.accent, 0.22)};
+    }}
+    QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+        width: 7px; height: 7px;
+        border-left: 1.6px solid {p.text_dim};
+        border-top: 1.6px solid {p.text_dim};
+        transform: rotate(45deg);
+        margin: 2px 0 0 0;
+    }}
+    QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+        width: 7px; height: 7px;
+        border-left: 1.6px solid {p.text_dim};
+        border-bottom: 1.6px solid {p.text_dim};
+        transform: rotate(-45deg);
+        margin: 0 0 2px 0;
+    }}
     QLineEdit#search {{
         background: {rgba(p.text, 0.05) if p.dark else rgba(p.text, 0.04)};
         border-radius: {_px_radius(field_radius(p))};

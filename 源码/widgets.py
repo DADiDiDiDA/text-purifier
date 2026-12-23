@@ -168,7 +168,7 @@ class IconButton(QPushButton):
         if kind:
             self.setObjectName(kind)
         self.setCursor(Qt.PointingHandCursor)
-        self.setIconSize(QSize(16, 16))
+        self.setIconSize(QSize(18, 18))
         self._apply_icon()
 
     def set_icon(self, key: str | None):

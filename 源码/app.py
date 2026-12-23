@@ -36,7 +36,7 @@ from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl, StatTile, 
                      Toast, SectionHeading, Divider, StatusBadge, ProgressBar,
                      ScoreRing, HelpIcon, GlyphIcon, IconButton)
 
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 
 APP_NAME = "文本净化器"
 APP_USER_MODEL_ID = "TextPurifier.Desktop.1"
@@ -890,10 +890,10 @@ class MainWindow(QWidget):
             h.addWidget(HelpIcon(help))
         if compact:
             # 紧凑模式：标签定宽不拉伸，问号+开关紧跟标签左对齐，
-            # 多余空间留在行尾形成两列均衡留白（不再被 QLabel 可拉伸性推到列尾）
-            lbl.setMinimumWidth(104)
+            # 多余空间留在行尾形成列间均衡留白（不再被 QLabel 可拉伸性推到列尾）
+            lbl.setMinimumWidth(86)
             lbl.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
-            h.setSpacing(5)
+            h.setSpacing(4)
             h.addWidget(switch)
         else:
             h.addStretch(1)
@@ -1065,19 +1065,20 @@ class MainWindow(QWidget):
             head.addWidget(badge)
             head.addStretch(1)
             self.rule_layout.addLayout(head)
-            # 规则项：QGridLayout 双列，两列均分宽度、开关对齐列右缘（消除行尾空白）
+            # 规则项：QGridLayout 三列，均分宽度、开关紧凑左对齐（缩小行内留白）
             from PySide6.QtWidgets import QGridLayout
             grid = QGridLayout()
             grid.setSpacing(8)
             grid.setColumnStretch(0, 1)
             grid.setColumnStretch(1, 1)
+            grid.setColumnStretch(2, 1)
             for i, spec in enumerate(specs):
                 sw = ToggleSwitch(overrides.get(spec.id, rules.is_enabled(spec.id)))
                 self.rule_switches[spec.id] = sw
                 grid.addWidget(self._toggle_row(
                     spec.name, sw,
                     RULE_HELP.get(spec.id, "当前模板对该规则的默认说明。"), compact=True),
-                    i // 2, i % 2)
+                    i // 3, i % 3)
             self.rule_layout.addLayout(grid)
             self.rule_layout.addSpacing(8)
 
