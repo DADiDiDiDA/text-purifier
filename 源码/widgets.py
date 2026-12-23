@@ -148,7 +148,8 @@ class GlyphIcon(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         w = self.width()
-        draw_glyph(painter, self.key, col, w / 2, w / 2, w * 0.24)
+        # 绘制基准取 0.30w（原 0.24w 图形仅占控件 ~55%，视觉偏小）
+        draw_glyph(painter, self.key, col, w / 2, w / 2, w * 0.30)
 
 
 class IconButton(QPushButton):
@@ -169,7 +170,7 @@ class IconButton(QPushButton):
         if kind:
             self.setObjectName(kind)
         self.setCursor(Qt.PointingHandCursor)
-        self.setIconSize(QSize(18, 18))
+        self.setIconSize(QSize(20, 20))
         self._apply_icon()
 
     def set_icon(self, key: str | None):
@@ -199,15 +200,15 @@ class IconButton(QPushButton):
         if not self.icon_key:
             self.setIcon(QIcon())
             return
-        # 2x 画布（32px）绘制，setIconSize(16) 时缩放显示 → 线宽需按 2x 放大
-        # （否则 16px 显示下笔画会缩成 1.1px，反而比字体图标更细）
+        # 2x 画布（32px）绘制，setIconSize(20) 时缩放显示 → 线宽需按 2x 放大
+        # （否则 20px 显示下笔画会缩成 1.1px，反而比字体图标更细）
         size = 32
         pm = QPixmap(size, size)
         pm.fill(Qt.transparent)
         painter = QPainter(pm)
         painter.setRenderHint(QPainter.Antialiasing)
         draw_glyph(painter, self.icon_key, self._icon_color(), size / 2.0, size / 2.0,
-                   size * 0.24, width=3.6)
+                   size * 0.32, width=4.0)
         painter.end()
         self.setIcon(QIcon(pm))
 
@@ -337,9 +338,14 @@ class NavButton(QWidget):
         return qc(p.accent if self._active else (p.text if self._hover else p.text_dim))
 
     def _paint_icon(self, painter: QPainter, color: QColor, r: QRectF):
-        """按 glyph 自绘 18×18 图标；统一 1.7px 描边、圆角连接。"""
+        """按 glyph 自绘 18×18 图标（实际放大到 ~21px 视觉，统一 1.7px 描边）。"""
         cx, cy = r.center().x(), r.center().y()
-        pen = QPen(color, 1.7)
+        # 坐标按 18px 盒设计，统一放大 1.18 倍让导航图标更醒目
+        painter.save()
+        painter.translate(cx, cy)
+        painter.scale(1.18, 1.18)
+        painter.translate(-cx, -cy)
+        pen = QPen(color, 1.55)
         pen.setCapStyle(Qt.RoundCap)
         pen.setJoinStyle(Qt.RoundJoin)
         painter.setPen(pen)
@@ -351,12 +357,12 @@ class NavButton(QWidget):
             painter.drawLine(QPointF(cx, cy - 6.0), QPointF(cx + 6.5, cy - 1.5))
             painter.drawRoundedRect(QRectF(cx - 4.6, cy - 1.8, 9.2, 6.0), 1.0, 1.0)
         elif self.glyph == "apps":
-            # 2×2 网格
-            s = 5.2
+            # 2×2 网格（跨度与其他导航图标一致）
+            s = 5.8
             for dx in (-1, 1):
                 for dy in (-1, 1):
                     painter.drawRoundedRect(
-                        QRectF(cx + dx * 1.7 - s / 2, cy + dy * 1.7 - s / 2, s, s), 1.2, 1.2)
+                        QRectF(cx + dx * 2.5 - s / 2, cy + dy * 2.5 - s / 2, s, s), 1.3, 1.3)
         elif self.glyph in ("settings", "palette"):
             # 齿轮：外圆 + 放射齿 + 中心点（palette 走设置页入口，视觉近似齿轮）
             r_out = 5.4
@@ -389,6 +395,7 @@ class NavButton(QWidget):
             painter.setBrush(color)
             painter.drawEllipse(QRectF(cx - 1.2, cy - 1.2, 2.4, 2.4))
             painter.setBrush(Qt.NoBrush)
+        painter.restore()
 
     def paintEvent(self, e):
         super().paintEvent(e)
@@ -561,7 +568,7 @@ class StatTile(QWidget):
         self.value_label = QLabel(value)
         self._icon_label = None
         if glyph:
-            ic = GlyphIcon(glyph, 18, accent or "accent")
+            ic = GlyphIcon(glyph, 20, accent or "accent")
             self._icon_label = ic
             ic.setStyleSheet("background: transparent;")
             top.addWidget(ic, 0, Qt.AlignTop)
@@ -825,7 +832,7 @@ class HelpIcon(QWidget):
         super().__init__(parent)
         self._help = text
         self._hover = False
-        self.setFixedSize(16, 16)
+        self.setFixedSize(18, 18)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTipDuration(60000)
 
@@ -876,17 +883,17 @@ class HelpIcon(QWidget):
             painter.setFont(self._q_font())
             painter.drawText(r, Qt.AlignCenter, "?")
         else:
-            painter.setPen(QPen(qc(p.text_muted, 0.8 if not p.dark else 0.65), 1.2))
+            painter.setPen(QPen(qc(p.text_dim, 0.95), 1.3))
             painter.setBrush(Qt.NoBrush)
             painter.drawEllipse(r)
-            painter.setPen(qc(p.text_muted))
+            painter.setPen(qc(p.text_dim))
             painter.setFont(self._q_font())
             painter.drawText(r, Qt.AlignCenter, "?")
 
     def _q_font(self):
         f = QFont()
         f.setFamilies(["Segoe UI", "Arial"])
-        f.setPixelSize(11)
+        f.setPixelSize(12)
         f.setBold(True)
         return f
 

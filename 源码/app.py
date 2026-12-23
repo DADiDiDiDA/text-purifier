@@ -36,7 +36,7 @@ from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl, StatTile, 
                      Toast, SectionHeading, Divider, StatusBadge, ProgressBar,
                      ScoreRing, HelpIcon, GlyphIcon, IconButton, ArrowSpinBox)
 
-APP_VERSION = "1.4.4"
+APP_VERSION = "1.4.5"
 
 LOG_KEEP_DAYS = 7       # 日志保留天数：启动时清理更早的日志
 LOG_ROTATE_SIZE = 1 << 20  # batch.log 超过 1MB 时轮转为 batch.log.old
@@ -733,7 +733,7 @@ class MainWindow(QWidget):
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        ico = GlyphIcon("folder", 18, "")
+        ico = GlyphIcon("folder", 20, "")
         row.addWidget(ico, 0, Qt.AlignVCenter)
         self.path_edit = QLineEdit()
         self.path_edit.setPlaceholderText("选择 txt / docx / pdf / epub / html / md / json 文件…")
@@ -1093,7 +1093,7 @@ class MainWindow(QWidget):
             # 分类标题行：图标 + 名称 + 数量徽章
             head = QHBoxLayout()
             head.setSpacing(8)
-            ic = GlyphIcon(glyph, 16, "accent")
+            ic = GlyphIcon(glyph, 18, "accent")
             ic.setStyleSheet("background: transparent;")
             head.addWidget(ic, 0, Qt.AlignVCenter)
             cat_lbl = QLabel(cat_name)
@@ -1163,7 +1163,7 @@ class MainWindow(QWidget):
 
         row = QHBoxLayout()
         row.setSpacing(8)
-        ico = GlyphIcon("folder", 18, "")
+        ico = GlyphIcon("folder", 20, "")
         row.addWidget(ico, 0, Qt.AlignVCenter)
         self.batch_dir_edit = QLineEdit()
         self.batch_dir_edit.setPlaceholderText("选择包含大量小说的文件夹…")
