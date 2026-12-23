@@ -7,12 +7,12 @@ v1.2.0 视觉重构：更强的层次、细腻的动效与状态反馈，API 保
 
 from __future__ import annotations
 
-from PySide6.QtCore import (QEvent, QPointF, QPropertyAnimation, QRect, QRectF, QSize,
-                            Qt, QTimer, QVariantAnimation, Signal)
+from PySide6.QtCore import (QEvent, QPoint, QPointF, QPropertyAnimation, QRect, QRectF,
+                            QSize, Qt, QTimer, QVariantAnimation, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontMetrics, QLinearGradient, QPainter,
                            QPainterPath, QPen)
 from PySide6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
-                               QPushButton, QSizePolicy, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QToolTip, QVBoxLayout, QWidget)
 
 from theme import (THEME, card_color, glyph_font, qc, rgba, btn_radius, UI_FONT_FAMILIES)
 
@@ -553,3 +553,80 @@ class SectionHeading(QLabel):
             f"font-size: 13px; font-weight: 600; color: {c}; padding: 3px 0px 5px 11px;"
             f"border-left: 3px solid {rgba(p.accent, 0.75 if self._accent else 0.35)};"
             f"background: transparent;")
+
+
+class HelpIcon(QWidget):
+    """选项旁的问号帮助图标：鼠标悬停即时显示解释（跟随光标，不挡操作）。
+
+    用法：
+        HelpIcon("自动分章：按「第X章/回/节」标题把全文切分为章节结构")
+    """
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self._help = text
+        self._hover = False
+        self.setFixedSize(16, 16)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTipDuration(60000)
+
+    def set_help(self, text: str):
+        self._help = text
+
+    def refresh_theme(self):
+        self.update()
+
+    def _show_tip(self):
+        p = THEME.p
+        try:
+            pos = self.mapToGlobal(QPoint(4, self.height() + 8))
+        except Exception:
+            pos = QPoint(0, 0)
+        # 支持富文本：较长的说明用 <br> 换行排列，避免超宽单行
+        QToolTip.showText(pos, self._help.replace("\n", "<br>"), self, self.rect(), 60000)
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+        self._tip_timer = QTimer(self)
+        self._tip_timer.setSingleShot(True)
+        self._tip_timer.timeout.connect(self._show_tip)
+        self._tip_timer.start(320)
+        super().enterEvent(e)
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+        t = getattr(self, "_tip_timer", None)
+        if t is not None:
+            t.stop()
+        QToolTip.hideText()
+        super().leaveEvent(e)
+
+    def paintEvent(self, e):
+        p = THEME.p
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
+        # 常态：细边框圆 + 半透明问号；悬停：填充主题色、反白问号
+        if self._hover:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(qc(p.accent))
+            painter.drawEllipse(r)
+            painter.setPen(qc(p.accent_on))
+            painter.setFont(self._q_font())
+            painter.drawText(r, Qt.AlignCenter, "?")
+        else:
+            painter.setPen(QPen(qc(p.text_muted, 0.8 if not p.dark else 0.65), 1.2))
+            painter.setBrush(Qt.NoBrush)
+            painter.drawEllipse(r)
+            painter.setPen(qc(p.text_muted))
+            painter.setFont(self._q_font())
+            painter.drawText(r, Qt.AlignCenter, "?")
+
+    def _q_font(self):
+        f = QFont()
+        f.setFamilies(["Segoe UI", "Arial"])
+        f.setPixelSize(11)
+        f.setBold(True)
+        return f

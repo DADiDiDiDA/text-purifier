@@ -34,15 +34,69 @@ from theme import (THEME, build_qss, glyph_font, icon_font_family, GLYPH, qc, rg
 from backdrop import BACKDROP, paint_glass
 from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl, StatTile, Tag,
                      Toast, SectionHeading, Divider, StatusBadge, ProgressBar,
-                     ScoreRing, EmptyState)
+                     ScoreRing, EmptyState, HelpIcon)
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 
 APP_NAME = "文本净化器"
 APP_USER_MODEL_ID = "TextPurifier.Desktop.1"
 CONFIG_DIR = "config"
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 OUTPUT_DIR = "输出"
+
+# 规则帮助文本：悬停问号图标时显示（按规则 id 索引）
+RULE_HELP = {
+    # 噪声剥离
+    "url": "删除「http(s)://…」形式的网址链接。",
+    "domain": "删除独立出现的裸域名（如 www.xxx.com），常用于盗版站页脚。",
+    "qq_group": "删除 QQ 群号 / 群名称类广告（匹配「QQ群：xxxx」「加群xxxx」等）。",
+    "wechat": "删除「微信号 / 微信公众号」类引流文字。",
+    "email": "删除邮箱地址（如 xx@xx.com）。",
+    "telephone": "删除手机号 / 座机号类广告信息。",
+    "pirate_watermark": "删除「XX小说网 手打首发」等盗版站水印与页脚。",
+    "request_support": "删除「求收藏、求月票、求推荐票」等作者求支持文字。",
+    "author_words": "剥离「作者有话说」段落（单独提取，可配合「提取作者话/广告」保留）。",
+    "anti_piracy_notice": "删除「本章为防盗章节…」等防盗提示。",
+    "html_tag": "删除残留的 HTML 标签与脚本代码片段。",
+    "zero_width": "清除零宽空格/零宽连接符等不可见字符，解决「字间莫名空隙」。",
+    "duplicate_paragraph": "去除内容完全相同的重复段落（常见于盗版站翻页重复）。",
+    "duplicate_line": "去除紧邻重复的整行文本。",
+    "duplicate_chapter": "检测并移除重复章节（同一章被复制多份的情况）。",
+    # OCR 修复
+    "ocr_char": "修复 OCR 常见的形近字错误（如「亘古→恒古」类型，按上下文纠错）。",
+    "punct_ocr": "修复 OCR 造成的标点误识别（如逗号被识别成句号、引号错乱）。",
+    "fullwidth": "统一全角/半角：中文标点全角化、字母数字半角化。",
+    "merge_lines": "合并被 OCR 分断的短行（识别换行过密时使用，风险较高，建议先预览）。",
+    "garble": "检测乱码字符（□、、乱码码位），可选的删除/替换处理。",
+    "traditional": "将繁体中文转换为简体中文（出版小说模板默认开启）。",
+    # 结构处理
+    "auto_chapter": "自动识别「第X章/回/节」等标题，把全文切分为章节结构。",
+    "normalize_title": "把「第1章」「第 一 章」等变体统一为「第001章」风格。",
+    "chapter_number": "统一章节编号格式（阿拉伯/中文数字风格按模板配置）。",
+    "toc": "生成章节目录数据（配合「生成目录」输出到文档开头）。",
+    "missing_chapter": "章节号跳号时在报告中标记「缺章」提醒。",
+    "chapter_words": "章节字数异常（过短/过长）时在报告中发出质量提醒。",
+    # 排版标点
+    "newline": "统一换行符（\r\n / \r / \n → \n），避免跨平台乱行。",
+    "blank_lines": "整理空行数量（按模板：正文间保留一行 / 无空行等）。",
+    "spaces": "清理行首行尾多余空格与行内连续空白。",
+    "indent": "段落首行自动缩进（默认两个全角空格）。",
+    "punct": "中文标点统一（半角标点转全角、规范常用标点）。",
+    "quotes": "引号统一与配对：修正 OCR/输入法造成的双引号错用与未配对。",
+    "ellipsis": "省略号统一为「……」标准形式（「。。。」「...」等变体修正）。",
+    "dash": "破折号统一为「——」标准形式（「--」「――」等修正）。",
+    "book_title": "书名号统一：去掉被当成尖括号的《》、修正配对。",
+    "compress_punct": "压缩连续重复标点（如「！！！！」→「！」），默认关闭。",
+    "space_cn_en": "中文与英文/数字之间自动插入半角空格，默认关闭。",
+    "split_paragraph": "把超长段落按句号拆分为多个段落（手机阅读更舒服），默认关闭。",
+    "merge_paragraph": "合并过短的碎段（如被换行拆散的对话），默认关闭。",
+    "scene": "统一场景分隔符（「-----------」「***」等 → 标准分隔线）。",
+    # 语言规范
+    "unicode_nfkc": "Unicode NFKC 规范化：合并兼容字符（如全角变体、连字），默认关闭。",
+    "case": "英文大小写规范（句首大写等），适合英文小说，默认关闭。",
+    "number": "数字格式统一（千分位、小数风格等），默认关闭。",
+    "grammar": "常见中文错别字 / 词组纠错（如「自已→自己、时侯→时候」），默认关闭。",
+}
 
 
 def resource_path(rel: str) -> str:
@@ -247,39 +301,110 @@ class BatchWorker(QThread):
 # ------------------------------------------------------------------ 无边框窗口按钮
 
 class WinBtn(QPushButton):
-    def __init__(self, glyph, parent=None, kind="normal"):
-        super().__init__(glyph, parent)
-        self.setFont(glyph_font(12))
+    """无边框窗口按钮：最小化 / 最大化（还原）/ 关闭。
+
+    v1.4.0：放弃字体码点方案（最小化 E921 在该图标字体中只有 12×2px 的极细横线，
+    与最大化矩形、关闭 X 粗细风格割裂），改为 QPainter 自绘，三枚图形粗细一致、
+    任意主题可读、高 DPI 下锐利。
+    """
+
+    def __init__(self, kind: str, parent=None):
+        super().__init__("", parent)
+        self._kind = kind            # min / max / close
+        self._hover = False
+        self._pressed = False
         self.setFixedSize(40, 32)
         self.setCursor(Qt.ArrowCursor)
-        self._kind = kind
         self.setObjectName("winbtn")
-        self._apply_style()
-
-    def _apply_style(self, hover=False):
-        p = THEME.p
-        if hover:
-            bg = rgba(p.danger, 0.88) if self._kind == "close" else rgba(p.text, 0.11)
-            fg = "#FFFFFF" if self._kind == "close" else p.text
-        else:
-            bg, fg = "transparent", p.text_dim
-        # 关键：全局 QPushButton 规则含 font-size，会覆盖 setFont 的字体族，
-        # 导致 Segoe 图标码点渲染为空。必须在控件自身样式里显式声明 font-family。
-        radius = 0 if self._kind == "close" else 6
-        self.setStyleSheet(
-            f'QPushButton#winbtn {{ background: {bg}; color: {fg}; border-radius: {radius}px; '
-            f'font-family: "{icon_font_family()}"; font-size: 12px; }}')
+        self.setAttribute(Qt.WA_StyledBackground, True)
 
     def refresh_theme(self):
-        self._apply_style()
+        self.update()
+
+    def _colors(self):
+        p = THEME.p
+        if self._kind == "close":
+            if self._hover and not self._pressed:
+                return "#FFFFFF", qc(p.danger, 0.88)
+            if self._pressed:
+                return "#FFFFFF", qc(p.danger, 0.96)
+            return p.text_dim, None
+        if self._hover and not self._pressed:
+            return p.text, qc(p.text, 0.12)
+        if self._pressed:
+            return p.text, qc(p.text, 0.18)
+        return p.text_dim, None
+
+    def _paint_glyph(self, painter: QPainter, fg, rect: QRectF):
+        """按类型绘制图形；线条统一 1.4px，视觉粗细一致。"""
+        w, h = rect.width(), rect.height()
+        cx, cy = rect.center().x(), rect.center().y()
+        pen = QPen(qc(fg), 1.4)
+        pen.setCapStyle(Qt.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.NoBrush)
+        if self._kind == "min":
+            # 最小化：一条水平短横线，与最大化矩形的上边同宽（视觉一致）
+            y = cy
+            painter.drawLine(QPointF(cx - w / 2, y), QPointF(cx + w / 2, y))
+        elif self._kind == "max":
+            # 最大化：描边矩形（右上角留小缺口，符合 Windows 惯例）
+            m = 1.5
+            r = QRectF(cx - w / 2 + m, cy - h / 2 + m, w - 2 * m, h - 2 * m)
+            painter.drawRoundedRect(r, 1.2, 1.2)
+        elif self._kind == "restore":
+            # 还原：两个错位矩形 —— 后层在右上（只露顶边+右边），前层完整压在左下
+            wb = w * 0.5
+            hb = h * 0.5
+            # 后层（右上偏移）
+            bx = cx + 3.5 - wb / 2
+            by = cy - 3.5 - hb / 2
+            painter.drawLine(QPointF(bx + 1.2, by + 1.2), QPointF(bx + wb - 1.2, by + 1.2))
+            painter.drawLine(QPointF(bx + wb - 1.2, by + 1.2), QPointF(bx + wb - 1.2, by + hb - 1.2))
+            # 前层（左下，完整描边）
+            fx = bx - 3.5
+            fy = by + 3.5
+            painter.drawRoundedRect(QRectF(fx, fy, wb, hb), 1.0, 1.0)
+        elif self._kind == "close":
+            # 关闭：X
+            d = min(w, h) * 0.28
+            painter.drawLine(QPointF(cx - d, cy - d), QPointF(cx + d, cy + d))
+            painter.drawLine(QPointF(cx + d, cy - d), QPointF(cx - d, cy + d))
+
+    def paintEvent(self, e):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        fg, bg = self._colors()
+        w, h = self.width(), self.height()
+        if bg is not None:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(bg)
+            painter.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 6, 6)
+        # 三枚图形统一在 18×14 区域居中，保证视觉对齐
+        glyph = QRectF((w - 18) / 2, (h - 14) / 2, 18, 14)
+        self._paint_glyph(painter, fg, glyph)
 
     def enterEvent(self, e):
-        self._apply_style(True)
+        self._hover = True
+        self.update()
         super().enterEvent(e)
 
     def leaveEvent(self, e):
-        self._apply_style()
+        self._hover = False
+        self._pressed = False
+        self.update()
         super().leaveEvent(e)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._pressed = True
+            self.update()
+        super().mousePressEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        self._pressed = False
+        self.update()
+        super().mouseReleaseEvent(e)
 
 
 # ------------------------------------------------------------------ 主窗口
@@ -465,13 +590,20 @@ class MainWindow(QWidget):
         title_col.addWidget(self.subtitle_label)
         tl.addLayout(title_col)
         tl.addStretch(1)
-        btn_min = WinBtn(GLYPH.get("min", ""))
-        btn_max = WinBtn(GLYPH.get("max", ""))
-        btn_close = WinBtn(GLYPH.get("close", ""), kind="close")
+        btn_min = WinBtn("min")
+        btn_max = WinBtn("max")
+        btn_close = WinBtn("close")
         btn_min.clicked.connect(self.showMinimized)
         btn_max.clicked.connect(self._toggle_max)
         btn_close.clicked.connect(self.close)
         tl.addWidget(btn_min); tl.addWidget(btn_max); tl.addWidget(btn_close)
+        self.winbtn_max = btn_max
+        # 任务栏恢复窗口时同步"最大化"图标为"还原"
+        self._qapp_state = None
+        self._check_max_timer = QTimer(self)
+        self._check_max_timer.setInterval(400)
+        self._check_max_timer.timeout.connect(self._sync_max_icon)
+        self._check_max_timer.start()
         cl.addWidget(topbar)
 
         # 页面栈
@@ -494,6 +626,16 @@ class MainWindow(QWidget):
             self.showNormal()
         else:
             self.showMaximized()
+
+    def _sync_max_icon(self):
+        """最大化/还原图标随窗口状态切换（任务栏点击还原时也能同步）。"""
+        b = getattr(self, "winbtn_max", None)
+        if b is None:
+            return
+        want = "restore" if self.isMaximized() else "max"
+        if b._kind != want:
+            b._kind = want
+            b.update()
 
     def switch_page(self, idx):
         for i, b in enumerate(self.nav_buttons):
@@ -530,6 +672,10 @@ class MainWindow(QWidget):
         h = QHBoxLayout()
         h.addWidget(SectionHeading("① 输入内容", accent=True))
         h.addStretch(1)
+        h.addWidget(HelpIcon(
+            "两种输入方式：\n"
+            "· 文件处理 —— 选择本地 txt/docx/pdf/epub 等文件或整个文件夹进行净化\n"
+            "· 文本粘贴 —— 直接把要净化的文字粘贴到输入框（适合片段、章节、网页复制）"))
         self.mode_seg = SegmentedControl(["文件处理", "文本粘贴"])
         self.mode_seg.currentChanged.connect(self._on_mode_changed)
         h.addWidget(self.mode_seg)
@@ -575,9 +721,21 @@ class MainWindow(QWidget):
         # 第一组：场景模板
         tpl_box = QVBoxLayout()
         tpl_box.setSpacing(7)
+        tpl_head = QHBoxLayout()
+        tpl_head.setSpacing(6)
         tpl_lbl = QLabel("场景模板")
         tpl_lbl.setObjectName("tp-field")
-        tpl_box.addWidget(tpl_lbl)
+        tpl_head.addWidget(tpl_lbl)
+        tpl_head.addWidget(HelpIcon(
+            "按文本来源选择预设规则组合，一键套用最合适的清洗策略：\n"
+            "· 网文 —— 去盗版水印、求票、防盗章（最激进）\n"
+            "· 出版小说 —— 温和清洗，保留排版与专名\n"
+            "· OCR 扫描书 —— 形近字、断行、标点修复\n"
+            "· 英文小说 —— 保留英文大小写与半角标点\n"
+            "· LLM 语料 —— 深度去噪去重，输出干净纯文本\n"
+            "切换后可在「规则配置」页微调每一条规则。"))
+        tpl_head.addStretch(1)
+        tpl_box.addLayout(tpl_head)
         self.tpl_combo = QComboBox()
         for key, v in SCENE_TEMPLATES.items():
             self.tpl_combo.addItem(v["label"], key)
@@ -604,7 +762,18 @@ class MainWindow(QWidget):
         fmt_box.setSpacing(6)
         fmt_lbl = QLabel("输出格式")
         fmt_lbl.setObjectName("tp-field")
-        fmt_box.addWidget(fmt_lbl)
+        fmt_head = QHBoxLayout()
+        fmt_head.setSpacing(6)
+        fmt_head.addWidget(fmt_lbl)
+        fmt_head.addWidget(HelpIcon(
+            "勾选需要生成的输出文件格式。可多选：\n"
+            "· TXT —— 纯文本，通用性最好\n"
+            "· Markdown —— 保留章节标题语法\n"
+            "· HTML —— 带样式的网页格式\n"
+            "· JSON 章节结构 —— 机器可读的章节数据\n"
+            "· EPUB —— 电子书格式，适合导入阅读器"))
+        fmt_head.addStretch(1)
+        fmt_box.addLayout(fmt_head)
         selected_fmts = set(proc.get("output_formats") or ["txt"])
         self.fmt_switches = {}
         for label, key in [("TXT", "txt"), ("Markdown", "md"), ("HTML", "html"),
@@ -623,10 +792,18 @@ class MainWindow(QWidget):
         opt_lbl = QLabel("处理选项")
         opt_lbl.setObjectName("tp-field")
         opt_box.addWidget(opt_lbl)
-        self.sw_toc = ToggleSwitch(proc.get("with_toc", False)); opt_box.addWidget(self._toggle_row("生成目录", self.sw_toc))
-        self.sw_report = ToggleSwitch(proc.get("save_report", True)); opt_box.addWidget(self._toggle_row("处理报告", self.sw_report))
-        self.sw_ocr = ToggleSwitch(proc.get("use_ocr", True)); opt_box.addWidget(self._toggle_row("OCR 扫描件", self.sw_ocr))
-        self.sw_dry = ToggleSwitch(proc.get("dry_run", False)); opt_box.addWidget(self._toggle_row("干跑（只报告）", self.sw_dry))
+        self.sw_toc = ToggleSwitch(proc.get("with_toc", False)); opt_box.addWidget(self._toggle_row(
+            "生成目录", self.sw_toc,
+            "在净化后的文档开头自动生成章节目录（需要已开启「自动分章」），方便快速跳转阅读。"))
+        self.sw_report = ToggleSwitch(proc.get("save_report", True)); opt_box.addWidget(self._toggle_row(
+            "处理报告", self.sw_report,
+            "处理完成后在「报告中心」生成详细报告：质量评分、问题列表、规则命中明细，并写入输出目录。"))
+        self.sw_ocr = ToggleSwitch(proc.get("use_ocr", True)); opt_box.addWidget(self._toggle_row(
+            "OCR 扫描件", self.sw_ocr,
+            "对扫描版 PDF 等无文字层的文档启用离线 OCR 识别（内置 RapidOCR），首次使用会加载模型。"))
+        self.sw_dry = ToggleSwitch(proc.get("dry_run", False)); opt_box.addWidget(self._toggle_row(
+            "干跑（只报告）", self.sw_dry,
+            "只预览清洗结果与评分，不写任何输出文件，用于先验证规则效果再正式处理。"))
         opt_box.addStretch(1)
         cfg_row.addLayout(opt_box, 1)
 
@@ -636,10 +813,18 @@ class MainWindow(QWidget):
         opt2_lbl = QLabel("附加输出")
         opt2_lbl.setObjectName("tp-field")
         opt2_box.addWidget(opt2_lbl)
-        self.sw_original = ToggleSwitch(proc.get("save_original", False)); opt2_box.addWidget(self._toggle_row("原始版", self.sw_original))
-        self.sw_diff = ToggleSwitch(proc.get("save_diff", False)); opt2_box.addWidget(self._toggle_row("差异版", self.sw_diff))
-        self.sw_extracted = ToggleSwitch(proc.get("save_extracted", True)); opt2_box.addWidget(self._toggle_row("提取作者话/广告", self.sw_extracted))
-        self.sw_reading = ToggleSwitch(proc.get("reading_layout", False)); opt2_box.addWidget(self._toggle_row("阅读版排版", self.sw_reading))
+        self.sw_original = ToggleSwitch(proc.get("save_original", False)); opt2_box.addWidget(self._toggle_row(
+            "原始版", self.sw_original,
+            "保留一份未清洗的原始文本备份，便于随时对照或回滚。"))
+        self.sw_diff = ToggleSwitch(proc.get("save_diff", False)); opt2_box.addWidget(self._toggle_row(
+            "差异版", self.sw_diff,
+            "额外输出清洗前后对照文件，逐处标注被删除/替换的内容，方便审查规则是否误伤。"))
+        self.sw_extracted = ToggleSwitch(proc.get("save_extracted", True)); opt2_box.addWidget(self._toggle_row(
+            "提取作者话/广告", self.sw_extracted,
+            "把剥离出的「作者有话说、广告、求票」等单独保存成一个文件，不直接丢弃。"))
+        self.sw_reading = ToggleSwitch(proc.get("reading_layout", False)); opt2_box.addWidget(self._toggle_row(
+            "阅读版排版", self.sw_reading,
+            "输出适合手机/阅读器浏览的排版：段首缩进、段间距、章节分页，不等同于源格式。"))
         opt2_box.addStretch(1)
         cfg_row.addLayout(opt2_box, 1)
         c2.addLayout(cfg_row)
@@ -684,14 +869,16 @@ class MainWindow(QWidget):
 
         return page
 
-    def _toggle_row(self, label, switch):
+    def _toggle_row(self, label, switch, help: str = ""):
         w = QWidget()
         h = QHBoxLayout(w)
         h.setContentsMargins(0, 0, 0, 0)
-        h.setSpacing(8)
+        h.setSpacing(6)
         lbl = QLabel(label)
         lbl.setObjectName("tp-field")
         h.addWidget(lbl)
+        if help:
+            h.addWidget(HelpIcon(help))
         h.addStretch(1)
         h.addWidget(switch)
         return w
@@ -712,6 +899,12 @@ class MainWindow(QWidget):
         cl.setSpacing(12)
         top = QHBoxLayout()
         top.addWidget(SectionHeading("规则开关 · 按类别分组", accent=True))
+        top.addWidget(HelpIcon(
+            "每条规则都可独立开关，按「噪声剥离 / OCR 修复 / 结构处理 / "
+            "排版标点 / 语言规范」五类分组。\n"
+            "· 优先执行开关已按清洗顺序排好，一般无需调整顺序\n"
+            "· 关闭规则会即时生效；切换场景模板后规则会回到该模板的默认组合\n"
+            "· 建议先用「干跑（只报告）」预览效果再正式处理"))
         hint = QLabel("独立启用 / 禁用每一条规则")
         hint.setObjectName("tp-hint")
         top.addWidget(hint)
@@ -748,11 +941,20 @@ class MainWindow(QWidget):
 
         wl_col = QVBoxLayout()
         wl_col.setSpacing(5)
+        wl_head = QHBoxLayout()
+        wl_head.setSpacing(6)
         wl_lbl = QLabel("专名白名单")
         wl_lbl.setObjectName("tp-field")
+        wl_head.addWidget(wl_lbl)
+        wl_head.addWidget(HelpIcon(
+            "列入白名单的词条在清洗时受保护，不会被删除、改写或纠错。\n"
+            "例如人名「林黛玉」、门派「逍遥派」、独创招式「九阴真经」。\n"
+            "多个词条用英文逗号分隔。"))
+        wl_head.addStretch(1)
+        wl_col.addLayout(wl_head)
         wl_desc = QLabel("逗号分隔，命中则跳过清洗与改写")
         wl_desc.setObjectName("tp-hintsm")
-        wl_col.addWidget(wl_lbl); wl_col.addWidget(wl_desc)
+        wl_col.addWidget(wl_desc)
         self.whitelist_edit = QLineEdit()
         self.whitelist_edit.setPlaceholderText("例如：林黛玉,贾宝玉,逍遥派,九阴真经")
         self.whitelist_edit.setText(",".join(proc.get("whitelist", [])))
@@ -761,11 +963,20 @@ class MainWindow(QWidget):
 
         bl_col = QVBoxLayout()
         bl_col.setSpacing(5)
+        bl_head = QHBoxLayout()
+        bl_head.setSpacing(6)
         bl_lbl = QLabel("黑名单词条")
         bl_lbl.setObjectName("tp-field")
+        bl_head.addWidget(bl_lbl)
+        bl_head.addWidget(HelpIcon(
+            "黑名单中的词条在清洗时会被整体删除。\n"
+            "适合处理固定出现的广告语、口误、重复开场白。\n"
+            "多个词条用英文逗号分隔；注意黑名单优先级高于白名单。"))
+        bl_head.addStretch(1)
+        bl_col.addLayout(bl_head)
         bl_desc = QLabel("逗号分隔，直接从正文删除")
         bl_desc.setObjectName("tp-hintsm")
-        bl_col.addWidget(bl_lbl); bl_col.addWidget(bl_desc)
+        bl_col.addWidget(bl_desc)
         self.blacklist_edit = QLineEdit()
         self.blacklist_edit.setPlaceholderText("例如：本书首发,首发于,评论有奖")
         self.blacklist_edit.setText(",".join(proc.get("blacklist", [])))
@@ -773,9 +984,21 @@ class MainWindow(QWidget):
         grid.addLayout(bl_col, 1)
         c2.addLayout(grid)
 
+        cr_head = QHBoxLayout()
+        cr_head.setSpacing(6)
         cr_lbl = QLabel("自定义正则规则（每行一条：正则 => 替换文本，替换可留空）")
         cr_lbl.setObjectName("tp-field")
-        c2.addWidget(cr_lbl)
+        cr_head.addWidget(cr_lbl)
+        cr_head.addWidget(HelpIcon(
+            "用正则表达式处理规则列表覆盖不到的清洗需求。\n"
+            "格式：每行一条「正则 => 替换文本」，替换文本可留空（表示删除匹配内容）。\n"
+            "· 正则使用 Python 语法，可用 \\\\1 引用捕获组\n"
+            "· 以 # 或 // 开头的行是注释，会被忽略\n"
+            "示例：\n"
+            "  本章首发于.*?\\n? =>\n"
+            "  (\\\\d{4})年(\\\\d{1,2})月 => \\\\1-\\\\2月"))
+        cr_head.addStretch(1)
+        c2.addLayout(cr_head)
         self.custom_rules_edit = QPlainTextEdit()
         self.custom_rules_edit.setPlaceholderText(
             "例如：\n本章首发于.*?\\n? => \nPS[:：].* => \n(\\d{4})年(\\d{1,2})月 => \\1-\\2月")
@@ -835,7 +1058,8 @@ class MainWindow(QWidget):
                 for spec in specs[i:i + 2]:
                     sw = ToggleSwitch(overrides.get(spec.id, rules.is_enabled(spec.id)))
                     self.rule_switches[spec.id] = sw
-                    row.addWidget(self._toggle_row(spec.name, sw))
+                    row.addWidget(self._toggle_row(
+                        spec.name, sw, RULE_HELP.get(spec.id, "当前模板对该规则的默认说明。")))
                 row.addStretch(1)
                 self.rule_layout.addLayout(row)
             self.rule_layout.addSpacing(4)
@@ -898,14 +1122,21 @@ class MainWindow(QWidget):
 
         opt_row = QHBoxLayout()
         opt_row.setSpacing(24)
-        self.sw_recursive = ToggleSwitch(True); opt_row.addWidget(self._toggle_row("递归子目录", self.sw_recursive))
-        self.sw_resume = ToggleSwitch(True); opt_row.addWidget(self._toggle_row("断点续跑", self.sw_resume))
+        self.sw_recursive = ToggleSwitch(True); opt_row.addWidget(self._toggle_row(
+            "递归子目录", self.sw_recursive,
+            "扫描所选文件夹时是否包含其下所有子文件夹。关闭则只处理当前层。"))
+        self.sw_resume = ToggleSwitch(True); opt_row.addWidget(self._toggle_row(
+            "断点续跑", self.sw_resume,
+            "批量中断后再次开始时，跳过已处理成功的文件，从上次未完成的位置继续。"))
         opt_row.addWidget(QLabel("并发数"))
         self.workers_spin = QSpinBox()
         self.workers_spin.setRange(1, 16)
         self.workers_spin.setValue(self.cfg.get("processing", {}).get("max_workers", 4))
         self.workers_spin.setFixedWidth(70)
         opt_row.addWidget(self.workers_spin)
+        opt_row.addWidget(HelpIcon(
+            "同时处理几个文件。数值越大越快，但 CPU/内存占用更高；"
+            "小内存机器建议 1~2，普通电脑 4 即可。"))
         opt_row.addStretch(1)
         cl.addLayout(opt_row)
 
@@ -1152,7 +1383,10 @@ class MainWindow(QWidget):
         row.addSpacing(10)
         self.sw_blur = ToggleSwitch(t.get("blur", True))
         self.sw_blur.toggled.connect(self._on_theme_changed)
-        row.addWidget(self._toggle_row("毛玻璃模糊", self.sw_blur))
+        row.addWidget(self._toggle_row(
+            "毛玻璃模糊", self.sw_blur,
+            "窗口背景的毛玻璃透光效果（亚克力皮肤可用）。关闭后为略实心的底色，"
+            "视觉更稳重，低配置电脑上也能减少渲染开销。"))
         row.addStretch(1)
         cl.addLayout(row)
         hl.addWidget(card)
