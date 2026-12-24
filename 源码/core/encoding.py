@@ -61,8 +61,10 @@ def detect_encoding(data: bytes) -> Tuple[str, str]:
     bom = detect_bom(data)
     if bom:
         try:
-            if bom in ("utf-32-le", "utf-32-be"):
-                text = data.decode(bom, errors="replace")
+            # UTF-16 带 BOM 用 utf-16 codec 解码，消费 BOM（避免 \ufeff 残留进正文，
+            # 影响随后基于行首正则的解析，如 markdown 标题 / 章节分类）。
+            if bom in ("utf-16-le", "utf-16-be"):
+                text = data.decode("utf-16", errors="replace")
             else:
                 text = data.decode(bom, errors="replace")
             return bom, text

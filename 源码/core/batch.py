@@ -160,8 +160,10 @@ class BatchProcessor:
                 t = futures[fut]
                 try:
                     output, error = fut.result()
-                except Exception as e:
-                    output, error = "", str(e)
+                except BaseException as e:
+                    # 捕获 BaseException（含 SystemExit/KeyboardInterrupt 子类）：
+                    # 单个任务的极端异常不得中断整批；记为 failed 后继续处理其它任务。
+                    output, error = "", f"{type(e).__name__}: {e}"
                 t.output = output
                 t.error = error
                 t.status = "failed" if error else "done"

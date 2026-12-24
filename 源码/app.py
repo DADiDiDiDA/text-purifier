@@ -36,7 +36,7 @@ from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl, StatTile, 
                      Toast, SectionHeading, Divider, StatusBadge, ProgressBar,
                      ScoreRing, HelpIcon, GlyphIcon, IconButton, ArrowSpinBox)
 
-APP_VERSION = "1.4.5"
+APP_VERSION = "1.4.6"
 
 LOG_KEEP_DAYS = 7       # 日志保留天数：启动时清理更早的日志
 LOG_ROTATE_SIZE = 1 << 20  # batch.log 超过 1MB 时轮转为 batch.log.old
@@ -319,11 +319,17 @@ class BatchWorker(QThread):
 
             def proc(task):
                 rules = RuleSet.from_dict(self.rules_dict)
-                out_dir = self.options.get("output_dir") or os.path.join(
-                    os.path.dirname(task.path), "净化输出")
+                # 批量输出统一到程序目录 输出\（options 未显式指定时用 ROOT/输出），
+                # 不再回落「每文件所在目录/净化输出」，避免净化产物侵入真实书库。
+                # 子目录结构由 batch 侧镜像维护：rel 目录映射到 out_dir 下；
+                # basename 只传纯文件名（不含目录），避免与 out_dir 叠加导致双层嵌套。
+                base_out = self.options.get("output_dir") or os.path.join(ROOT, OUTPUT_DIR)
+                rel_dir = os.path.dirname(task.rel_path)
+                out_dir = os.path.join(base_out, rel_dir) if rel_dir else base_out
+                name = os.path.splitext(os.path.basename(task.rel_path))[0]
                 p = pipeline_mod.Pipeline(dict(self.options, output_dir=out_dir))
                 p.set_rules(rules)
-                doc = p.process_file(task.path, basename=os.path.splitext(task.rel_path)[0])
+                doc = p.process_file(task.path, basename=name)
                 return doc.report.output_path or ""
 
             bp = BatchProcessor(proc, max_workers=self.max_workers,

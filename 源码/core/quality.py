@@ -24,8 +24,14 @@ def _norm(text: str) -> str:
 
 
 def deduplicate(doc: Document, para: bool = True, chapter: bool = True,
-                similar_threshold: float = 0.92) -> Dict[str, int]:
-    """段落去重 + 章节去重 + 相似段落合并。返回统计。"""
+                similar_threshold: float = 0.92,
+                mark_only: bool = False) -> Dict[str, int]:
+    """段落去重 + 章节去重 + 相似段落合并。返回统计。
+
+    mark_only=True（干跑）：只统计并标记重复（flags/duplicate_of），
+    不实际移除 doc.blocks，保证干跑"只记录不修改"。报告统计仍反映
+    "会被移除"的数量。
+    """
     stats = {"paragraphs_removed": 0, "chapters_removed": 0, "similar_merged": 0}
 
     if para:
@@ -41,7 +47,8 @@ def deduplicate(doc: Document, para: bool = True, chapter: bool = True,
                 continue
             seen.add(key)
             kept.append(b)
-        doc.blocks = kept
+        if not mark_only:
+            doc.blocks = kept
 
     if chapter and doc.chapters:
         from .structure import sync_chapters
@@ -76,7 +83,8 @@ def deduplicate(doc: Document, para: bool = True, chapter: bool = True,
                         cb.duplicate_of = a[0]
                     break
         # 实际移除重复章节对应的正文块（章节条目保留并带 flag，便于报告）
-        if dup_indices:
+        # mark_only=True 时（干跑）不真正移除 blocks，仅统计与标记
+        if dup_indices and not mark_only:
             before = len(doc.blocks)
             doc.blocks = [b for b in doc.blocks if b.chapter_index not in dup_indices]
             stats["chapter_blocks_removed"] = before - len(doc.blocks)

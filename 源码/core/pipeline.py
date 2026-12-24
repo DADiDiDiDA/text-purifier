@@ -210,6 +210,7 @@ class Pipeline:
             doc,
             para=self.rules.is_enabled("duplicate_paragraph"),
             chapter=self.rules.is_enabled("duplicate_chapter"),
+            mark_only=dry_run,
         )
         structure.sync_chapters(doc)
         report.quality.stats.update(dedup_stats)
