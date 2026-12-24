@@ -1,3 +1,174 @@
+# 文本净化器（TextPurifier）· AI 接手须知与项目地图
+
+> 面向接手本项目的 AI / 新维护者。目标：5 分钟内建立系统模型、知道哪些约束不能破、改完怎么验证。
+> 用户视角见 [README.md](README.md)，功能完成状态与待验证假设见 [进度.md](进度.md)。
+> 代码事实核对基线：`源码/app.py:39 APP_VERSION = "1.4.7"`（用户提示的 `v1.4.6` 已过时；README 更新日志亦至 v1.4.7）。
+> 正文 §1–§9 为当前事实（权威）；文末「附录」保留原《PROJECT.md · 程序实现方式》全文，章节编号沿用原版。
+> 附录与正文冲突时以正文与代码为准。未实测项标「未验证 / 待确认」，不写通过。
+
+---
+
+## 1. 30 秒看懂
+
+| 问题 | 答案 |
+| --- | --- |
+| 解决什么 | 本地离线小说/文本书库净化：7 种输入格式解析、去广告去水印、OCR 错字修复、章节结构整理、排版标点规范、质量评估、5 种输出格式与批量并发/断点续跑 |
+| 不做什么 | 不联网、不上传文本、**不修改源书库文件**、默认不做激进文风/语法改写、不提供命令行批处理（仅 `--selftest` 自检）、不动态加载外部清洗器插件（预留未实现） |
+| 入口在哪 | GUI 入口 `源码/app.py` `main()` `:1945` / `MainWindow` `:454`；纯逻辑内核 `源码/core/pipeline.py` `Pipeline.process_file()` `:61`、`process_text()` `:261`；批量 `core/batch.py` `BatchProcessor.run()` `:136` |
+| 一轮处理 | `MainWindow._start_process()` `:1702` → `ProcessWorker` `:271` → `Pipeline.process_file()` `:61` → `parse_file()` → `cleaner.clean_document()` → `ocrfix.repair_document()` + `apply_language_rules()` → `structure.*` → `format_document()` + `sync_chapters()` → `quality.deduplicate()` / `assess_quality()` / `compute_fingerprint()` → `export_document()` |
+| 核心约定 | `core/` 纯 Python 不依赖 Qt；`ProcessingReport` 贯穿全流程；白名单命中即**整段**跳过清洗与改写；批量产物只写 `ROOT/输出\` 并镜像子目录，绝不污染源书库；文风保护遵循「宁可漏清、不误删正文」 |
+
+## 2. 系统模型
+
+**依赖方向（单向，不要反向 import）**：
+
+```
+app.py ──> theme.py / backdrop.py / widgets.py（玻璃风格 UI 层，3 皮肤 × 明暗）
+   │
+   ├──> core/pipeline.py ──> core/{parsers,cleaner,ocrfix,structure,formatter,quality,exporters,rules,models,ocr_engine}
+   └──> core/batch.py ──> scan_folder() + ThreadPoolExecutor
+                              │
+core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
+```
+
+`app.py` 有 2 个 `QThread` worker：`ProcessWorker` `:271`（单文件/文本粘贴）与 `BatchWorker` `:299`（内部再驱动 `BatchProcessor` 线程池），均通过 `Signal` 回主线程；`MainWindow` `:454` 持有 5 个页面（处理中心、规则配置、批量处理、报告中心、设置）。
+
+**核心数据流（`core/pipeline.py:61-259`）**：
+
+```
+文件/文本
+  │ parse_file() ── 按扩展名分派；统一中间表示 List[TextBlock] + Document
+  ▼
+[cleaner.clean_document]     噪声剥离（15 条 _Rule 正则 + 广告段判定 + 白名单整段保护 + 台词保护 + 自定义正则/黑名单）
+  ▼
+[ocrfix.repair_document]     OCR 词组级纠错/标点/全半角/断行/繁简/乱码剔除
+[ocrfix.apply_language_rules] 英文大小写/数字格式/常见错别字（白名单与对话保护）
+  ▼
+[structure]                  repair_chapter_boundaries → split_chapters → extract_metadata → add_structure_issues → normalize_scene_separators
+  ▼
+[formatter.format_document]  换行/空行/缩进/标点/引号/省略号/破折号/长段拆分碎段合并 → structure.sync_chapters
+  ▼
+[quality]                    deduplicate（段落/章节/相似章节，实际移除重复正文）→ sync_chapters → assess_quality → compute_fingerprint(SHA-256)
+  ▼
+[exporters.export_document]  5 种格式 + 原始版 + 差异版(unified_diff) + 处理报告 JSON + 提取内容单独导出
+```
+
+`cleaner.py` `:321`、`ocrfix.py` `:455,513`、`formatter.py` `:334` 把命中写入 `ProcessingReport.hits`；`structure.py` / `quality.py` 以 `Issue`、`flags`、`stats` 记录状态，不写 `hits`。`dry_run=True` 时前四类步骤均传 `mark_only`，只写处理报告 JSON，不写净化版/原始版/差异版（`pipeline.py:235-242`）。
+
+**规则生效链**：`SCENE_TEMPLATES[template].rules` → `rule_overrides`（仅存与模板默认不同的开关）→ `RuleSet._build()` `:261` → `enabled_ids()`；UI 侧 `_build_ruleset()` `:1692` 还会逐项套用当前开关控件状态（含尚未保存进 overrides 的状态）。
+
+**可写根目录 `ROOT`**：`app_root()` `:144` 优先 exe 所在目录（源码运行时为 `源码/`），写 `.write_test` 失败则回退 `%APPDATA%\TextPurifier`；`CONFIG_PATH`、`OUTPUT_DIR` 在 `:200-201` 拼到 `ROOT` 下。
+
+## 3. 模块职责表
+
+| 文件 | 层 | 职责 / 关键入口 |
+| --- | --- | --- |
+| `app.py` | 应用 | `APP_VERSION` `:39`、`LOG_KEEP_DAYS` `:41`、`LOG_ROTATE_SIZE` `:42`；`app_root()` `:144`、`prune_old_logs()` `:166`、`load_config()` `:240`、`save_config()` `:261`；`ProcessWorker` `:271`、`BatchWorker` `:299`；`MainWindow` `:454`（`_build_rule_toggles()` `:1078`、`_on_template_changed()` `:1136`、`_collect_options()` `:1630`、`_collect_rule_overrides()` `:1650`、`_build_ruleset()` `:1692`、`_start_process()` `:1702`）；`run_selftest()` `:1884`、`main()` `:1945` |
+| `theme.py` / `backdrop.py` / `widgets.py` | UI 层 | 3 皮肤 × 明暗 6 套调色板（`PRESET_ORDER` `:152`）、全局 QSS 与 WCAG 对比度工具；不透明自绘背景 + Win11 DWM 原生圆角；`GlyphIcon` / `IconButton` / `ArrowSpinBox` / `HelpIcon` / `Toast` / `ScoreRing` 等自绘控件 |
+| `core/models.py` | 数据 | `BlockKind` / `TextBlock` / `Chapter` / `Volume` / `Metadata` / `Hit` / `Issue` / `QualityReport` / `ProcessingReport` / `Document`；`fingerprint()` `:228` 去空白后 SHA-256 |
+| `core/encoding.py` | 编码 | `detect_bom()` `:24`、`_score()` `:39`、`detect_encoding()` `:53`（假 BOM 校验 H-02）、`iter_decoded_chunks()` `:164`（TXT 增量解码 + 伪 BOM 跳过）、`normalize_encoding_name()` `:213` |
+| `core/parsers.py` | 解析 | `SUPPORTED` `:541`（9 个扩展名 → 7 种格式）；`classify_line()` `:46`；`parse_txt()` `:75`、`parse_md()` `:120`、`parse_html()` `:161`、`parse_json()` `:237`、`parse_docx()` `:258`、`parse_epub()` `:295`、`parse_pdf()` `:437`（H-16 页眉页脚窗口、双栏、竖排）；`parse_file()` `:544` |
+| `core/cleaner.py` | 噪声 | `_Rule` `:19`、`_URL_TAIL` `:34`、`_dialogue_spans()` `:44`、`_strip_new_empty_quotes()` `:66`、`build_rules()` `:85`（15 条正则）、`_is_ad_paragraph()` `:149`（H-22 保守策略）、`_protected()` `:176`、`clean_document()` `:183`、`clean_text_string()` `:327` |
+| `core/ocrfix.py` | 修复/语言 | `repair_document()` `:363`（OCR 词组纠错、标点、全半角、断行、繁简、乱码剔除）、`apply_language_rules()` `:460`（大小写/数字/错别字）、`_protected_text()` `:517`、`convert_chinese()` `:198`、`normalize_english_case()` `:314` |
+| `core/structure.py` | 结构 | `cn_to_int()` `:21`、`roman_to_int()` `:48`、`normalize_chapter_title()` `:85`、`split_chapters()` `:146`、`sync_chapters()` `:233`、`generate_toc()` `:253`、`detect_structure_issues()` `:271`、`extract_metadata()` `:347`、`repair_chapter_boundaries()` `:391`（H-08） |
+| `core/formatter.py` | 排版 | `FormatOptions` `:17`、`normalize_punctuation()` `:49`（R-04 省略号先于半角转全角）、`fix_quote_pairing()` `:103`、`format_document()` `:298`、`normalize_scene_separators()` `:348` |
+| `core/rules.py` | 规则 | `RuleSpec` `:16`、`DEFAULT_RULES` `:27`（45 条）、`SCENE_TEMPLATES` `:83`（5 套）、`RuleSet` `:246`、`compile_custom_rules()` `:315` |
+| `core/quality.py` | 质检 | `deduplicate()` `:26`（`mark_only` 干跑支持 H-05、相似章节合并）、`assess_quality()` `:95`、`add_structure_issues()` `:162`、`compute_fingerprint()` `:169` |
+| `core/exporters.py` | 输出 | `SUPPORTED_OUTPUT` `:17`（txt/epub/html/md/json）、`render_clean_text()` `:22`、`export_epub()` `:122`、`export_json()` `:168`、`render_diff()` `:198`、`export_document()` `:209` |
+| `core/ocr_engine.py` | OCR | `get_engine()` `:22`（RapidOCR 单例惰性加载）、`is_available()` `:41`、`ocr_image()` `:46`、`ocr_pdf_page()` `:89`（依赖 PyMuPDF `fitz` 渲染）、`ocr_pdf_path()` `:106` |
+| `core/batch.py` | 批量 | `STATE_VERSION` `:15`、`BatchState.save/load()` `:35,43`、`scan_folder()` `:57`、`BatchProcessor` `:84`（`_log()` `:109`、`_unchanged_done()` `:125`、`run()` `:136`） |
+| `core/pipeline.py` | 编排 | `DEFAULT_PIPELINE_OPTIONS` `:23`、`Pipeline` `:43`、`process_file()` `:61`、`process_text()` `:261`、`process_file()` 便捷函数 `:285` |
+| `TextPurifier.spec` / `requirements.txt` | 构建 | onefile `console=False`、UPX（排除 `onnxruntime*.dll`）、`collect_all("rapidocr_onnxruntime"/"onnxruntime")` 收集模型与 DLL；依赖基线 Python 3.13 |
+
+## 4. 关键不变量（改代码前必须看）
+
+1. **分层单向**：`core/` 全部模块不 import PySide6，UI 只收集参数、异步调度与展示（`core/pipeline.py:61`、`app.py:271`）。
+2. **规则 id 双处注册**：`cleaner.build_rules()` 的 `_Rule.name` 与 `rules.DEFAULT_RULES` 的 `RuleSpec.id` 必须同名；`pipeline.py:101-106` 用 `enabled_ids()` 过滤，只加 `_Rule` 不加 `RuleSpec` 不会启用（除非 `enabled=None`）。
+3. **白名单是整段保护**：`cleaner._protected()` `:176` 与 `ocrfix._protected_text()` `:517` 命中任一白名单词条即跳过整个文本块，不是只保护词本身（H-04 设计语义，README 已澄清）。
+4. **广告段落保守策略**：`cleaner._is_ad_paragraph()` `:149` 先剥离强广告子串 `_STRONG_AD_RE` 估算剩余正文，剩余 ≥4 字视为「正文+广告」混合段不整段删；设计原则「宁可漏清、不误删正文」（H-22）。
+5. **台词保护范围**：仅 `dialogue_safe=True` 的规则且匹配 `_AMBIGUOUS_WATERMARK_RE` 时，在成对引号内跳过；明确广告词（最新网址/请收藏等）在引号内照常清除（`cleaner.py:41,225-229`）。
+6. **URL/水印尾部字符类**：`_URL_TAIL` `:34` 不含空白及常见中英文标点、引号；修改时须同步 `_STRONG_AD_RE` `:135`，否则会吞正文或误判广告段（R-02/R-03）。
+7. **空引号清理**：删除广告子串后须调用 `_strip_new_empty_quotes()` `:66` 清除本次净增的空引号对，原文已有的空引号不动（R-01）。
+8. **编码 BOM 双路径同步**：`detect_encoding()` `:66-79` 对 `\xff\xfe`/`\xfe\xff` 前缀按 `_score` 比较 UTF-8 与 UTF-16 以识别假 BOM；`iter_decoded_chunks()` `:188-198` 必须同步跳过伪前缀；真 UTF-16 BOM 用 `utf-16` codec 消费 BOM 防 `\ufeff` 残留（H-02/H-21）。
+9. **PDF 页眉页脚跨页统计**：`parse_pdf()` `:455-475` 每页首尾窗口 `[:6]+[-6:]` 先 set 去重、计数表示「出现在多少个不同页面」；单页阈值设 `total+1` 不启用页眉剔除（H-16）。
+10. **章节边界升降对称**：`repair_chapter_boundaries()` `:391` 中 CHAPTER 降级与 BODY 升级均以「含句末标点 `[。！？；!?]` 或 >60 字」排除正文短句（H-08）。
+11. **省略号归一顺序**：`normalize_punctuation()` `:49` 必须先归一 `...`/`。。`/`。。。` 为 `……`，再做「中文间半角标点转全角」，否则残留 `。..`（R-04）。
+12. **干跑不修改正文**：`dry_run=True` 时 cleaner / ocrfix / formatter / quality 全部传 `mark_only`，`quality.deduplicate()` 只统计与标记不移除 `doc.blocks`；只写处理报告 JSON（H-05，`pipeline.py:235-242`、`quality.py:26`）。
+13. **章节块同步**：排版与去重之后必须调用 `structure.sync_chapters(doc)`，否则 EPUB/HTML 与章节统计使用过期正文（`pipeline.py:205,215`）。
+14. **批量输出隔离**：`app.py:326-329` 以 `ROOT/输出` 为基、按 `task.rel_path` 镜像子目录，`basename` 只传纯文件名；绝不回落到源文件目录、绝不把 `rel_dir` 重复拼入 `basename`（H-15/H-23）。
+15. **断点状态原子与失效**：`BatchState.save()` `:35` 写 `.tmp` 后 `os.replace`；`version != STATE_VERSION(1)` 或损坏即清空；仅 `done` 且 `mtime/size` 未变化才跳过；切换 `source_dir` 丢弃旧状态（`batch.py:35-54,99-102,125-134`）。
+16. **单任务异常兜底**：`BatchProcessor.run()` `:163` 对 `fut.result()` 用 `except BaseException`，单个任务极端异常记 failed 后继续整批（H-06）。
+17. **日志生命周期**：`LOG_KEEP_DAYS=7`、`LOG_ROTATE_SIZE=1MB`；`prune_old_logs()` `:166` 在 `main()` 与 `--selftest` 前执行，`BatchProcessor._log()` `:109` 追加前也检查体积并轮转 `.old`（仅一份旧档）。
+18. **规则开关持久化语义**：`_collect_rule_overrides()` `:1650` 只保存与模板默认不同的开关；`_on_template_changed()` `:1136` 切换模板即清空 `rule_overrides` 并保存；`_build_ruleset()` `:1692` 另套用当前开关控件状态。
+19. **打包依赖收集**：`TextPurifier.spec:16-20,76-77` 必须 `collect_all` RapidOCR/ONNXRuntime 模型与 DLL，且 `onnxruntime*.dll` 不 UPX 压缩；打包须使用依赖齐全的 Python 3.13 环境（v1.4.3 曾因误用 3.15 导致 OCR 不可用）。
+
+## 5. 常见坑
+
+| 现象 | 原因 | 怎么避免 |
+| --- | --- | --- |
+| 打包后 exe 的 `[OCR引擎]` 失败 | 误用未安装 RapidOCR/ONNXRuntime 的 Python 环境（v1.4.3 曾绑定 3.15） | 用 3.13 环境 `python -m PyInstaller TextPurifier.spec`，打包后跑 `--selftest` 核对 `[OCR引擎] OK` |
+| 扫描 PDF 无 OCR 文本，但 `[OCR引擎]` OK | `ocr_engine.ocr_pdf_page()` `:89` 依赖 PyMuPDF(`fitz`) 渲染页面，`requirements.txt` 与 spec 未声明/收集 PyMuPDF，导入失败即返回空 | 未验证，需实测扫描 PDF 端到端；不要仅凭自检 `[OCR引擎] OK` 判定扫描 PDF 可用 |
+| UTF-8 正文开头乱码、标题分章丢失 | 假 BOM（H-02）或真 UTF-16 BOM 的 `\ufeff` 残留（H-21） | 保持 `encoding.py` 整本解码与流式解码两条路径同步 |
+| 单页/短页 PDF 正文静默消失 | 首尾窗口重叠导致同一行重复计数达到跨页阈值（H-16） | 保持窗口 set 去重与单页阈值 `total+1` |
+| 正文被整段删、URL 吞后文、引号内台词被吞 | 广告段整删策略过激、尾部字符类过宽、缺 `dialogue_safe`（H-22/R-01/R-02/R-03） | 遵守 §4 第 4–7 条，改动后跑含正文混合段与引号台词的回归 |
+| 正文短句被升成章节 | BODY→CHAPTER 升级未与降级对称（H-08） | 升级分支同样排除含句末标点的正文短句 |
+| 改了规则开关但重启后失效 | 只持久化与模板不同的 `rule_overrides`；切换模板会清空 overrides | 看 `app.py:1136-1141,1650-1700`；若要改模板切换语义先确认产品预期 |
+| 批量处理污染源书库或输出双层嵌套 | 直接调用 `core/pipeline.process_file()` 且 `output_dir` 为空时会回落到「源文件目录/净化输出」；GUI/批量才显式传 `ROOT/输出` | 直接调用 core API 时务必显式传 `output_dir`；批量保持纯文件名 `basename` |
+| 干跑前后正文变了 | 某步骤未传 `mark_only`，或 `quality.deduplicate()` 仍移除 `doc.blocks`（H-05） | 遵守 §4 第 12 条，干跑回归核对 blocks/章节数不变 |
+| 配置损坏后用户设置丢失 | `load_config()` `:240` 备份为 `config.json.corrupt` 后回落默认，下次保存写新默认值；恢复需人工处理 `.corrupt` | 保留 `.corrupt` 备份；H-18 尚未实测 |
+
+## 6. 配置与状态文件
+
+| 路径（相对 `ROOT`） | 读写方 | 损坏 / 回落行为 |
+| --- | --- | --- |
+| `config/config.json` | `app.py:240 load_config()` / `:261 save_config()`；顶层浅合并 `DEFAULT_CONFIG` | JSON 损坏则 `os.replace` 备份为 `config.json.corrupt` 并回落默认；写入用 `.tmp` + `os.replace` 原子替换；`ROOT` 不可写时整体回退 `%APPDATA%\TextPurifier` |
+| `config/batch_state.json` | `core/batch.py:35 BatchState.save()` / `:43 load()` | `version != 1` 或 JSON 损坏返回空状态；切换 `source_dir` 丢弃旧状态；仅 `done` 且 mtime/size 不变才跳过 |
+| `config/batch.log` / `batch.log.old` | `core/batch.py:109 _log()` + `app.py:166 prune_old_logs()` | 追加写；≥1MB 轮转为 `batch.log.old`（只留一份旧档）；mtime 超 7 天删除 |
+| `config/selftest.log` | `app.py:1884 run_selftest()` | 每次 `--selftest` 覆盖写；文件名可由环境变量 `TP_SELFTEST_NAME` 覆盖；纳入 7 天清理 |
+| `config/config.json.corrupt` | 仅 `load_config()` 生成 | 人工恢复用，不自动生成新配置 |
+| `输出\` | `core/exporters.py:209 export_document()` | 命名 `<basename>.净化版.<fmt>` / `.原始版.txt` / `.差异版.txt` / `.处理报告.json` / `.ads.txt` 等；GUI 与批量写 `ROOT/输出\`；直接调 core API 未传 `output_dir` 时回落源文件所在目录 `净化输出\` |
+
+## 7. 怎么扩展
+
+| 目标 | 固定接点 |
+| --- | --- |
+| 新增输入格式 | `core/parsers.py` 新增 `parse_xxx()` → 注册 `SUPPORTED` `:541` → 在 `parse_file()` `:544` 分派；统一转成 `List[TextBlock]` |
+| 新增清洗规则 | `core/cleaner.py:build_rules()` 加 `_Rule`（`name` 与开关 id 同名）+ `core/rules.py:DEFAULT_RULES` 加 `RuleSpec` + 各 `SCENE_TEMPLATES` 补默认开关 + `app.py:RULE_HELP` 补帮助文案 |
+| 新增场景模板 | `core/rules.py:SCENE_TEMPLATES` 添加配置字典（`rules` / `format` / `structure` / `clean` / `ocrfix` 五组），并确认 UI 模板下拉同步 |
+| 新增纠错词 | `core/ocrfix.py` 的 `OCR_PHRASE_FIXES`（OCR 词组）或 `COMMON_TYPO_FIXES`（错别字），词组级单向映射，禁止单字双向对换 |
+| 自定义正则清洗 | 已支持：`rules.custom_rules` + `compile_custom_rules()` + `cleaner.clean_document()`；UI 规则配置页每行 `正则 => 替换` |
+| 新增输出格式 | `core/exporters.py` `SUPPORTED_OUTPUT` + 新增 `render_*` + `export_document()` 分支；`app.py` 输出格式勾选区同步 |
+| 动态清洗器插件 | 预留扩展点，未实现（[进度.md](进度.md) 标 `[ ]`） |
+
+## 8. 怎么验证
+
+1. **内置自检（打包后必跑）**：`文本净化器.exe --selftest`（或 `python app.py --selftest`）。核对 `[核心处理]`、`[功能回归]`、`[OCR引擎]` 与 `=== 结果: 通过 ===`，退出码 0；结果写 `config/selftest.log`（`app.py:1884-1929`）。
+2. **核心回归口径**（见 [进度.md](进度.md)）：v1.4.7 全量回归 32/32（13 条不变量 + v1.4.6 五项修复 + v1.4.7 七项修复）；v1.1.0 基线核心回归 28 项、批量与格式测试 16 项（PDF 构造测试曾因缺少 reportlab 跳过）。修改核心步骤后须覆盖对应不变量回归。
+3. **UI 离屏回归口径**：3 皮肤 × 2 明暗 × 5 页面构建与渲染、主题实时切换、窗口缩放、规则三列无溢出、图标与文字对比度 WCAG 审计（v1.4.0–v1.4.5 实测记录）。
+4. **重新打包与部署**：
+   ```powershell
+   pip install -r requirements.txt
+   python app.py
+   python -m PyInstaller TextPurifier.spec --noconfirm --clean
+   ```
+   产出 `dist\文本净化器.exe`；覆盖根目录旧版时先将旧版移入回收站，再复制到 `D:\玩机工具\文本净化\` 并跑 `--selftest`。exe 与 `config\`、`输出\` 同级；便携回退 `%APPDATA%\TextPurifier`。源码 `.gitignore` 忽略 `_test/`、 `_smoke_test.py` 等测试脚本，交付前清理测试脚本与临时文件。
+
+## 9. 已知边界与未验证项
+
+- **扫描 PDF OCR 端到端：未验证 / 需实测**。`ocr_engine.ocr_pdf_page()` `:89` 依赖 PyMuPDF(`fitz`) 渲染，而 `requirements.txt` 与 `TextPurifier.spec` 未声明/收集 PyMuPDF；`--selftest` 只验证 RapidOCR 引擎可加载，不覆盖 PDF 页面渲染。
+- **[进度.md](进度.md)「待验证 Backlog」**：H-10、H-13、H-18、H-11、H-12、H-17 等假设未实测；H-03/H-07/H-09 于 v1.4.7 实测通过（E 级），H-01 未复现永久关闭，H-04 确认为设计语义。H-20 代码已按「切模板清空 overrides」实现（`app.py:1136-1141`），语义是否保留待确认。
+- **预留未实现**：自定义清洗器动态加载插件、超时控制。
+- **未实测场景**：长稳与超大书库并发压力、真实损坏 `config.json` 后新写入覆盖默认值（H-18）、输出目录与源目录重叠时的行为。
+- **内存边界**：仅 TXT 为真流式（增量解码）；DOCX/EPUB 由 `python-docx`/`ebooklib` 整本载入容器，PDF 逐页提取，超大文件内存仍随文件增长。
+- **预期保守行为**：广告段判定在剩余正文 ≥4 字时不整段删，可能保留少量纯广告句（如「支持他的作品吧，订阅支持。」），属设计取舍，非缺陷。
+- **不修改源书库**：批量产物统一写 `ROOT/输出\` 并镜像子目录；直接调用 `core/pipeline.process_file()` 时若不传 `output_dir` 会回落到源文件目录，属于 core API 边界。
+
+---
+
+## 附录：原《PROJECT.md · 程序实现方式》全文
+
+> 以下为优化前原文，保留以便追溯历史设计表述。章节编号沿用原版；与正文 §1–§9 或当前代码冲突时，以正文与代码为准。
+
 # PROJECT.md · 程序实现方式
 
 > 面向开发者/AI 的项目地图：架构、数据流、模块职责、关键设计决策。
