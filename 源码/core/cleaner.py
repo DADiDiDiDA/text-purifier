@@ -17,29 +17,89 @@ from .models import BlockKind, Document, Hit, HitAction, TextBlock
 
 # 每条规则：(名称, 正则, 替换模板, 是否单独提取)
 class _Rule:
-    __slots__ = ("name", "pattern", "replacement", "extract", "flags")
+    __slots__ = ("name", "pattern", "replacement", "extract", "flags", "dialogue_safe")
 
-    def __init__(self, name, pattern, replacement="", extract="", flags=0):
+    def __init__(self, name, pattern, replacement="", extract="", flags=0,
+                 dialogue_safe=False):
         self.name = name
         self.pattern = re.compile(pattern, flags)
         self.replacement = replacement
         self.extract = extract
+        # dialogue_safe=True：匹配位于成对引号（台词）内时跳过，避免误伤角色对话
+        self.dialogue_safe = dialogue_safe
+
+
+# URL / 水印尾部允许的字符：不含空白及常见中英文标点、引号（R-02/R-03）。
+# 中文逗号/句号不是 \s，旧写法 [^\s<>]{2,} / \S{0,30} 会把后文正文一并吞掉。
+_URL_TAIL = r"[^\s<>，。！？；：、\x27\x22“”‘’()（）【】\[\]]"
+
+# 引号内台词区间（单/双/中英文成对引号）；仅用于 dialogue_safe 规则
+_QUOTE_PAIRS = (("\x27", "\x27"), ("\x22", "\x22"), ("“", "”"), ("‘", "’"))
+
+# 与正文同形的水印前缀：仅此分支在引号内受台词保护；
+# "最新网址/请收藏/免费阅读"等明确广告词即使在引号内也照常清除，避免真广告漏清。
+_AMBIGUOUS_WATERMARK_RE = re.compile(r"本(?:书|站|章节).{0,12}(?:由|来自|出自)", re.I)
+
+
+def _dialogue_spans(text: str) -> List[Tuple[int, int]]:
+    """返回成对引号覆盖的 [start, end) 区间。"""
+    spans: List[Tuple[int, int]] = []
+    for op, cl in _QUOTE_PAIRS:
+        i = 0
+        while True:
+            a = text.find(op, i)
+            if a < 0:
+                break
+            b = text.find(cl, a + len(op))
+            if b < 0:
+                break
+            spans.append((a, b + len(cl)))
+            i = b + len(cl)
+    return spans
+
+
+def _in_dialogue(start: int, end: int, spans: List[Tuple[int, int]]) -> bool:
+    """匹配是否完整落在某个台词引号区间内。"""
+    return any(a <= start and end <= b for a, b in spans)
+
+
+def _strip_new_empty_quotes(before: str, after: str) -> str:
+    """清除因删除广告子串而新产生的空成对引号（R-01：不留 '' / "" / “” / ‘’）。
+
+    只删除本次清洗净增的空引号对，原文已有的空引号不动。
+    """
+    if after == before:
+        return after
+    for op, cl in _QUOTE_PAIRS:
+        empty = op + cl
+        extra = after.count(empty) - before.count(empty)
+        while extra > 0:
+            idx = after.find(empty)
+            if idx < 0:
+                break
+            after = after[:idx] + after[idx + len(empty):]
+            extra -= 1
+    return after
 
 
 def build_rules(enabled: Optional[Set[str]] = None) -> List[_Rule]:
     """构建噪声规则集。enabled 为 None 时全部启用。"""
     rules = [
         # --- 网址 / 域名 / 联系方式 ---
-        _Rule("url", r"(?:https?://|www\.)[^\s<>]{2,}", "", flags=re.I),
+        # R-03：url 只删 url 本身，不吞标点后的正文
+        _Rule("url", r"(?:https?://|www\.)" + _URL_TAIL + r"{2,}", "", flags=re.I),
         _Rule("domain", r"(?:[a-zA-Z0-9\u4e00-\u9fff-]+\.)+(?:com|cn|net|org|info|xyz|top|club|site|cc|me|io)\b", "", flags=re.I),
         _Rule("qq_group", r"(?:QQ群|QQ|扣扣|企鹅群)\s*[:：]?\s*[0-9]{5,12}", "", extract="ads"),
         _Rule("wechat", r"(?:微信|威信|V信|公众号|vx|WX|weixin)\s*[:：]?\s*[a-zA-Z0-9_-]{5,20}", "", extract="ads", flags=re.I),
         _Rule("email", r"\b[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\b", ""),
         _Rule("telephone", r"(?<!\d)1[3-9]\d{9}(?!\d)", ""),
         # --- 盗版站点水印 ---
+        # R-02：尾部只吃连续非标点 token，不跨中文标点/引号吞噬正文；
+        #       "本(书|站|章节)…由/来自/出自"与正文同形，加 dialogue_safe 保护引号内台词。
         _Rule("pirate_watermark",
               r"(?:本(?:书|站|章节).{0,12}(?:由|来自|出自)|最新网址|请收藏|收藏网址|"
-              r"免费阅读|无弹窗|全文阅读|手机阅读)\S{0,30}", "", extract="ads"),
+              r"免费阅读|无弹窗|全文阅读|手机阅读)" + _URL_TAIL + r"{0,30}",
+              "", extract="ads", dialogue_safe=True),
         _Rule("watermark_suffix", r"[【\[]?[^】\]]{0,10}(?:小说网|文学网|书网|中文网|阅读网|pirate)[^】\]]{0,10}[】\]]?$", ""),
         # --- 求收藏 / 求票 / 作者话 ---
         _Rule("request_support",
@@ -48,7 +108,7 @@ def build_rules(enabled: Optional[Set[str]] = None) -> List[_Rule]:
               r"[，。！？\s,.!?]{0,3}", "", extract="ads"),
         _Rule("author_words",
               r"(?:作者有话说|作者的话|PS\s*[:：]?|P\.S\.?|附注)[:：]?[^\n]{0,200}|"
-              r"本书由.{0,20}创作|感谢.{0,10}支持", "", extract="notes", flags=re.I),
+              r"感谢.{0,10}支持", "", extract="notes", flags=re.I),
         # --- 防盗 / 替换 / 缺章提示 ---
         _Rule("anti_piracy_notice",
               r"(?:防盗章|本章防盗.{0,20}|请\s*\d+\s*分钟[后再来看]|"
@@ -73,14 +133,14 @@ AD_KEYWORDS = re.compile(
 # 用于"纯广告整删 vs 混合段保护"估算的强广告子串（与 build_rules 的规则同源；
 # 避免在真删除前先动正文，仅用于估算剩余正文量）
 _STRONG_AD_RE = re.compile(
-    r"(?:https?://|www\.)[^\s<>]{2,}"
+    r"(?:https?://|www\.)" + _URL_TAIL + r"{2,}"
     r"|[a-zA-Z0-9\u4e00-\u9fff-]+\.(?:com|cn|net|org|info|xyz|top|club|site|cc|me|io)\b"
     r"|(?:QQ群|QQ|扣扣|企鹅群)\s*[:：]?\s*[0-9]{5,12}"
     r"|(?:微信|威信|V信|公众号|vx|WX|weixin)\s*[:：]?\s*[a-zA-Z0-9_-]{5,20}"
     r"|(?:求收藏|求月票|求推荐|求打赏|求订阅|求票|求追读|求评论|求鲜花|求评价票|"
     r"请支持正版|支持正版|订阅支持|感谢订阅|谢谢订阅|投月票|求自动订阅|求催更)[，。！？\s,.!?]{0,3}"
     r"|(?:本(?:书|站|章节).{0,12}(?:由|来自|出自)|最新网址|请收藏|收藏网址|"
-    r"免费阅读|无弹窗|全文阅读|手机阅读)\S{0,30}"
+    r"免费阅读|无弹窗|全文阅读|手机阅读)" + _URL_TAIL + r"{0,30}"
     r"|(?:加群|书友群|书迷群|读者群)\s*[:：]?\s*[0-9]{4,12}"
     r"|[【\[]?[^】\]]{0,10}(?:小说网|文学网|书网|中文网|阅读网)[^】\]]{0,10}[】\]]?$",
     re.I)
@@ -156,10 +216,16 @@ def clean_document(doc: Document, rules: Optional[List[_Rule]] = None,
             if not mark_only:
                 continue
         cur = text
+        spans = _dialogue_spans(cur)
         for rule in rules:
             for m in list(rule.pattern.finditer(cur)):
                 original = m.group(0)
                 if not original:
+                    continue
+                # R-02：与正文同形的盗版水印模式（如"本书由…创作"）位于台词引号内时跳过，
+                # 避免 "角色说：'这本书由我创作，请多指教。'" 被吞成 "角色说：'这"
+                if (rule.dialogue_safe and _in_dialogue(m.start(), m.end(), spans)
+                        and _AMBIGUOUS_WATERMARK_RE.match(original)):
                     continue
                 repl = rule.replacement
                 hits.append(Hit(
@@ -210,6 +276,9 @@ def clean_document(doc: Document, rules: Optional[List[_Rule]] = None,
                 else:
                     # 干跑：记录一次就够，不重复统计
                     pass
+        # R-01：广告子串被删后若引号内变空，连同空引号一起清除，不留 '' / "" / “”
+        if not mark_only:
+            cur = _strip_new_empty_quotes(text, cur)
         if cur != text or mark_only:
             new_blocks.append(b.clone(text=cur))
         else:
@@ -264,13 +333,17 @@ def clean_text_string(text: str, rules: Optional[List[_Rule]] = None,
     if _protected(text, whitelist):
         return text, hits
     cur = text
+    spans = _dialogue_spans(cur)
     for rule in rules:
         for m in list(rule.pattern.finditer(cur)):
             original = m.group(0)
             if not original:
                 continue
+            if rule.dialogue_safe and _in_dialogue(m.start(), m.end(), spans):
+                continue
             hits.append(Hit(rule.name, HitAction.REPLACE, 0, m.start(), m.end(),
                             original, rule.replacement,
                             context=cur[max(0, m.start() - 20):m.end() + 20]))
             cur = cur.replace(original, rule.replacement)
+    cur = _strip_new_empty_quotes(text, cur)
     return cur, hits

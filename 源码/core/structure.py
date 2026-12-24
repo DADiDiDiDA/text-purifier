@@ -399,7 +399,13 @@ def repair_chapter_boundaries(doc: Document) -> int:
                 fixed += 1
         elif b.kind == BlockKind.BODY:
             s = b.text.strip()
-            if len(s) <= 60 and re.match(r"^\s*第\s*[0-9零〇一二两三四五六七八九十百千万]+\s*[章节回卷篇部集话]", s):
+            # H-08：正文短句（如"第三章，终于来了。他说完这句话。"）虽以章号开头，
+            # 但含句末标点，属于正文而非章节标题；而"第一章，初入江湖"这类带逗号
+            # 的真实标题不含句末标点，仍可正常升级。
+            # 与上方 CHAPTER 降级分支（含句末标点即降级）保持对称判定。
+            m = re.match(r"^\s*第\s*[0-9零〇一二两三四五六七八九十百千万]+\s*[章节回卷篇部集话]", s)
+            if (m and len(s) <= 60
+                    and not re.search(r"[。！？；!?]", s)):
                 b.kind = BlockKind.CHAPTER
                 fixed += 1
     return fixed

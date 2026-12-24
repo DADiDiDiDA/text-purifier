@@ -64,9 +64,20 @@ def detect_encoding(data: bytes) -> Tuple[str, str]:
             # UTF-16 带 BOM 用 utf-16 codec 解码，消费 BOM（避免 \ufeff 残留进正文，
             # 影响随后基于行首正则的解析，如 markdown 标题 / 章节分类）。
             if bom in ("utf-16-le", "utf-16-be"):
-                text = data.decode("utf-16", errors="replace")
-            else:
-                text = data.decode(bom, errors="replace")
+                text16 = data.decode("utf-16", errors="replace")
+                # H-02：\xff\xfe / \xfe\xff 也可能只是 UTF-8 正文的开头字节（假 BOM）。
+                # 仅凭前缀就认定 UTF-16 会把整本 UTF-8 中文解成乱码；
+                # 若去掉前 2 字节后 UTF-8 严格解码成功，则按解码质量裁决：
+                # 只有当 UTF-16 结果显著更可读时才采信 BOM，否则判为假 BOM 走 UTF-8。
+                # 真 UTF-16 BOM 的裸字节按 UTF-8 解会夹杂 NUL/不可读字符，得分远低于 UTF-16。
+                try:
+                    text8 = data[2:].decode("utf-8", errors="strict")
+                except UnicodeDecodeError:
+                    text8 = None
+                if text8 is not None and _score(text8) >= _score(text16) - 1.0:
+                    return "utf-8", text8
+                return bom, text16
+            text = data.decode(bom, errors="replace")
             return bom, text
         except Exception:
             pass
@@ -172,13 +183,23 @@ def iter_decoded_chunks(path: str, chunk_size: int = 65536
     total = os.path.getsize(path) or 1
     read = 0
     first = True
+    # H-02：假 BOM（UTF-8 正文以 \xff\xfe / \xfe\xff 开头）在 detect_encoding 中按 UTF-8
+    # 解码并丢弃伪 BOM 前缀；流式路径需同步跳过这 2 字节，避免 \ufffd\ufffd 残留正文开头。
+    skip_fake_bom = (enc == "utf-8" and
+                     (head.startswith(b"\xff\xfe") or head.startswith(b"\xfe\xff")))
     with open(path, "rb") as f:
         while True:
             chunk = f.read(chunk_size)
             if not chunk:
                 break
-            read += len(chunk)
+            raw_len = len(chunk)
+            if skip_fake_bom:
+                chunk = chunk[2:]
+                skip_fake_bom = False
+            read += raw_len
             text = decoder.decode(chunk)
+            if not text:
+                continue
             if first:
                 first = False
                 if text.startswith("\ufeff"):

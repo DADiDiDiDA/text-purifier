@@ -51,6 +51,11 @@ def normalize_punctuation(s: str, unify_quotes: bool = True,
                           unify_dash: bool = True,
                           compress: bool = False) -> str:
     """中文标点统一。"""
+    # R-04：省略号统一先于"中文间半角标点→全角"执行。
+    # 否则 "中文...省略" 的首个点会被 L56 转成 "。"，打断 "..." 连续性而残留 "。.."。
+    if unify_ellipsis:
+        s = re.sub(r"\.{3,}|。{2,}|…{2,}|⋅{3,}", "……", s)
+        s = re.sub(r"(?:…\s*){2,}", "……", s)
     # 中文之间的半角标点
     s = re.sub(r"(?<=[\u4e00-\u9fff])\,(?=\s*[\u4e00-\u9fff]?)", "，", s)
     s = re.sub(r"(?<=[\u4e00-\u9fff])\.(?=\s*[\u4e00-\u9fff]?)", "。", s)
@@ -63,10 +68,6 @@ def normalize_punctuation(s: str, unify_quotes: bool = True,
     # 末尾半角标点（中文句）
     if re.search(r"[\u4e00-\u9fff]", s):
         s = re.sub(r"\.{3,}$", "……", s)
-    # 省略号统一
-    if unify_ellipsis:
-        s = re.sub(r"\.{3,}|…{2,}|⋅{3,}", "……", s)
-        s = re.sub(r"(?:…\s*){2,}", "……", s)
     # 破折号统一
     if unify_dash:
         s = re.sub(r"(?:-{2,}|—{1,}|–{2,})", "——", s)

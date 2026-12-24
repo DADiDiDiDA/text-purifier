@@ -453,21 +453,27 @@ def parse_pdf(path: str, use_ocr: bool = False,
     scanned_pages = 0
     order = 0
 
-    # 第一遍：统计重复短行（用于页眉页脚判定）
+    # 第一遍：统计【跨页重复】短行（用于页眉页脚判定）。
+    # H-16：每页首尾窗口 [:6] + [-6:] 在短页（行数 <= 12）会重叠，
+    # 同一行若被重复计数会达到阈值 2，导致单页/短页 PDF 正文被整段误删且
+    # 因 meaningful >= 20 不触发 OCR 兜底而静默丢失。
+    # 修复：每页窗口先 set 去重，且计数只表示"该行出现在多少个不同页面"。
     for pi, page in enumerate(reader.pages):
         try:
             txt = page.extract_text() or ""
         except Exception:
             txt = ""
-        for line in txt.split("\n")[:6] + txt.split("\n")[-6:]:
-            s = line.strip()
-            if s and len(s) < 60:
-                page_hits[s] = page_hits.get(s, 0) + 1
+        page_lines = txt.split("\n")
+        head_tail = {s for l in (page_lines[:6] + page_lines[-6:])
+                     if (s := l.strip()) and len(s) < 60}
+        for s in head_tail:
+            page_hits[s] = page_hits.get(s, 0) + 1
         if progress and pi % 10 == 0:
             progress(pi, total * 2)
 
-    # 阈值：出现在 30% 以上页面的短行视为页眉页脚
-    hf_threshold = max(2, int(total * 0.3))
+    # 阈值：出现在 30% 以上【不同页面】的短行才视为页眉页脚；
+    # 单页文档不存在"跨页重复"，不启用页眉页脚剔除（阈值设为 total+1 不可达）。
+    hf_threshold = max(2, int(total * 0.3)) if total > 1 else total + 1
 
     for pi, page in enumerate(reader.pages):
         try:
