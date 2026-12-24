@@ -86,27 +86,59 @@ def ocr_image(image) -> List[str]:
     return [t for _x, _y, t in items]
 
 
-def ocr_pdf_page(page) -> List[str]:
-    """OCR 一页 PDF：渲染为图片后识别。"""
+def _get_pymupdf():
+    """获取 PyMuPDF 模块（优先 pymupdf，兼容旧版 fitz）。"""
     try:
-        # PyMuPDF 优先（渲染快），回退 pypdf + PIL
+        import pymupdf as fitz
+        return fitz
+    except ImportError:
         try:
-            import fitz  # PyMuPDF
-            pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))
-            img_bytes = pix.tobytes("png")
-            return ocr_image(img_bytes)
+            import fitz
+            return fitz
         except ImportError:
-            pass
-        # 回退：pypdf 页面无法直接渲染，返回空，由上层提示
+            return None
+
+
+def ocr_pdf_page(page, pdf_path: Optional[str] = None,
+                 page_index: Optional[int] = None) -> List[str]:
+    """OCR 一页 PDF：用 PyMuPDF 渲染为图片后识别。
+
+    v1.4.8：parse_pdf() 使用 pypdf 逐页读取，pypdf.PageObject 没有 get_pixmap()，
+    旧实现直接调用 page.get_pixmap() 会抛 AttributeError 并被静默吞掉，
+    导致即使装了 PyMuPDF，扫描 PDF 仍无 OCR 文本。
+    现支持两种调用：
+      * 传入 PyMuPDF Page（有 get_pixmap）→ 直接渲染；
+      * 传入 pypdf.PageObject + pdf_path/page_index → 用 PyMuPDF 打开源 PDF 渲染对应页。
+    """
+    fitz = _get_pymupdf()
+    if fitz is None:
         return []
+    try:
+        if hasattr(page, "get_pixmap"):
+            pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))
+        elif pdf_path and page_index is not None:
+            with fitz.open(pdf_path) as doc:
+                if page_index < 0 or page_index >= len(doc):
+                    return []
+                pix = doc[page_index].get_pixmap(matrix=fitz.Matrix(2, 2))
+        else:
+            return []
+        return ocr_image(pix.tobytes("png"))
     except Exception:
         return []
 
 
+def pdf_render_available() -> bool:
+    """扫描 PDF OCR 渲染依赖（PyMuPDF）是否可用。"""
+    return _get_pymupdf() is not None
+
+
 def ocr_pdf_path(path: str, dpi: int = 200, progress=None) -> List[str]:
-    """对整份 PDF 做 OCR（需要 PyMuPDF 或 pdf2image）。返回全部文本行。"""
+    """对整份 PDF 做 OCR（需要 PyMuPDF）。返回全部文本行。"""
+    fitz = _get_pymupdf()
+    if fitz is None:
+        return []
     try:
-        import fitz
         doc = fitz.open(path)
         lines: List[str] = []
         total = len(doc)
@@ -117,7 +149,5 @@ def ocr_pdf_path(path: str, dpi: int = 200, progress=None) -> List[str]:
                 progress(i + 1, total)
         doc.close()
         return lines
-    except ImportError:
-        return []
     except Exception:
         return []

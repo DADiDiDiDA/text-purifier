@@ -5,8 +5,8 @@
 | 项目 | 说明 |
 | --- | --- |
 | 平台 | Windows 10 / 11 |
-| 技术栈 | Python 3.13 · PySide6 · PyInstaller（单文件 exe，便携免安装） · RapidOCR(ONNXRuntime) |
-| 版本 | v1.4.7 |
+| 技术栈 | Python 3.13 · PySide6 · PyInstaller（单文件 exe，便携免安装） · RapidOCR(ONNXRuntime) · PyMuPDF（扫描 PDF 渲染） |
+| 版本 | v1.4.8 |
 | 形态 | 单个 exe + 源码目录；全部处理本地离线完成 |
 
 ## 目录结构
@@ -75,7 +75,7 @@ D:\玩机工具\文本净化\
 
 图形界面程序，无命令行批处理入口；批量处理请在「批量处理」页操作。
 
-- `--selftest`：打包后自检，验证核心处理、功能回归与 OCR 引擎是否可用；结果写入 `config/selftest.log`（文件名可由环境变量 `TP_SELFTEST_NAME` 覆盖），退出码 `0` 为通过。
+- `--selftest`：打包后自检，验证核心处理、功能回归、OCR 引擎与**真实扫描 PDF OCR**（自动生成无文本层 PDF 并端到端识别）是否可用；结果写入 `config/selftest.log`（文件名可由环境变量 `TP_SELFTEST_NAME` 覆盖），退出码 `0` 为通过。
   ```powershell
   .\文本净化器.exe --selftest
   ```
@@ -104,13 +104,20 @@ python -m PyInstaller TextPurifier.spec --noconfirm --clean
 ## 给 AI 看的边界
 
 - **不做什么**：本地离线处理，不联网、不上传文本、不修改源书库文件；默认不做激进文风/语法改写；动态清洗器插件与超时控制为预留未实现。
-- **不能破的约束**：`core/` 纯 Python 不依赖 Qt；规则 id 须在 `cleaner.build_rules()` 与 `rules.DEFAULT_RULES` 双处同名注册；白名单命中即**整段**跳过清洗与改写；广告段判定「宁可漏清、不误删正文」（剩余正文 ≥4 字不整段删）；`dry_run` 全程 `mark_only` 只写报告；排版/去重后必须 `structure.sync_chapters()`；批量产物统一写 `ROOT/输出\` 并镜像子目录，绝不污染源书库。完整清单与代码位置见 [PROJECT.md](PROJECT.md) §4。
+- **不能破的约束**：`core/` 纯 Python 不依赖 Qt；规则 id 须在 `cleaner.build_rules()` 与 `rules.DEFAULT_RULES` 双处同名注册；白名单命中即**整段**跳过清洗与改写；广告段判定「宁可漏清、不误删正文」（剩余正文 ≥4 字不整段删）；`dry_run` 全程 `mark_only` 只写报告；排版/去重后必须 `structure.sync_chapters()`；批量产物统一写 `ROOT/输出\` 并镜像子目录，绝不污染源书库；**I12：切换场景模板不覆盖用户手动开关（`rule_overrides` 保留），仅「恢复模板默认」按钮清空**。完整清单与代码位置见 [PROJECT.md](PROJECT.md) §4。
 - **改完怎么验证**：先跑 `文本净化器.exe --selftest` 核对 `[核心处理]` / `[功能回归]` / `[OCR引擎]`；核心步骤改动补不变量回归（v1.4.7 基线 32/32），UI 改动补 3 皮肤 × 2 明暗 × 5 页离屏冒烟；重新打包用依赖齐全的 Python 3.13 执行 `python -m PyInstaller TextPurifier.spec --noconfirm --clean`，旧 exe 移回收站后覆盖并再次自检。
 - **术语约定**：「规则」= `rules.DEFAULT_RULES` 中的 45 条 `RuleSpec` 开关；「模板」= `SCENE_TEMPLATES` 中的 5 套场景默认开关；「白名单」= 整段保护词条；「干跑」= `dry_run` 只输出处理报告；「ROOT」= 可写应用根目录（exe 所在目录，不可写回退 `%APPDATA%\TextPurifier`）。
-- **已知边界**：扫描 PDF OCR 依赖 PyMuPDF 渲染但 `requirements.txt` / spec 未声明收集，端到端未验证；DOCX/EPUB 非真流式；`--selftest` 的 `[OCR引擎] OK` 仅代表 RapidOCR 模型可加载，不代表扫描 PDF 可识别。详见 [PROJECT.md](PROJECT.md) §9 与 [进度.md](进度.md) 待验证 Backlog。
+- **已知边界**：DOCX/EPUB 非真流式；扫描 PDF OCR 需 PyMuPDF 渲染，v1.4.8 已补齐依赖、打包收集与 `--selftest` 的 `[扫描PDF OCR]` 端到端检查（此前 v1.4.7 及更早版本不可用）。详见 [PROJECT.md](PROJECT.md) §9 与 [进度.md](进度.md) 待验证 Backlog。
 - **文档与代码不一致时**：以当前代码为准修订文档并单列清单供维护者复核，不顺手改代码或版本号。
 
 ## 更新日志
+
+### v1.4.8（2026-12-24）— 扫描 PDF OCR 修复与模板切换语义统一（P1）
+- **补齐 PyMuPDF 依赖与打包收集（P1）**：`requirements.txt` 新增 `pymupdf>=1.26`；`TextPurifier.spec` 新增 `collect_all("fitz")` / `collect_all("pymupdf")`，解决此前打包 exe 内无 PDF 页面渲染组件、扫描 PDF OCR 静默返回空的问题。
+- **修复扫描 PDF 渲染链**：`parse_pdf()` 使用 `pypdf` 逐页读取，原 `ocr_pdf_page(page)` 却调用 `page.get_pixmap()`（PyMuPDF Page 方法），抛 `AttributeError` 被静默吞掉；现 `ocr_pdf_page(page, pdf_path, page_index)` 用 PyMuPDF 打开源 PDF 渲染对应页，并兼容单参数自定义 `ocr_func`；`ocr_engine.py` 优先 `import pymupdf as fitz` 以消除 2.x 废弃告警。
+- **自检增强**：`--selftest` 新增 `[扫描PDF OCR]` 检查项——生成真实无文本层扫描 PDF，走完整流水线端到端识别，并核对 `is_scanned` 与识别文本；`[OCR引擎]` 不再单独代表扫描 PDF 可用。
+- **H-20 / I12 模板切换语义统一**：产品语义确认为「保留用户 override」，`app.py:_on_template_changed()` 不再清空 `rule_overrides`；仅「恢复模板默认」按钮（`_reset_rules`）清空；同步 PROJECT.md 不变量、README 边界与进度.md Backlog。
+- 回归：v1.4.8 专项回归 20/20 通过（单页/多页扫描 PDF 端到端、`use_ocr=False`、`ocr_pdf_path`、单参数 ocr_func 兼容、文本层 PDF 不误删、v1.4.7 关键不变量、H-20 三态与 6 主题 × 5 页离屏冒烟）。
 
 ### v1.4.7（2026-12-24）— 七处实测缺陷修复（补测驱动）
 - **编码假 BOM 校验（H-02）**：`detect_encoding` 的 UTF-16 BOM 分支不再只看 `\xff\xfe`/`\xfe\xff` 前缀，去掉前 2 字节试 UTF-8 严格解码并按 `_score` 比较解码质量；UTF-8 正文以伪 BOM 开头时判 `utf-8`，流式解码同步跳过伪前缀。真 UTF-16 BOM 仍判对且无 `\ufeff` 残留。

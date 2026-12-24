@@ -488,9 +488,19 @@ def parse_pdf(path: str, use_ocr: bool = False,
             scanned_pages += 1
             if use_ocr and ocr_func is not None:
                 try:
-                    ocr_lines = ocr_func(page)
+                    # v1.4.8：pypdf 页面对象不能直接渲染；把源路径与页索引一并传入，
+                    # 由 ocr_pdf_page() 用 PyMuPDF 打开对应页渲染后再识别。
+                    ocr_lines = ocr_func(page, path, pi)
                     if ocr_lines:
                         lines = ocr_lines
+                except TypeError:
+                    # 兼容自定义单参数 ocr_func(page)
+                    try:
+                        ocr_lines = ocr_func(page)
+                        if ocr_lines:
+                            lines = ocr_lines
+                    except Exception:
+                        pass
                 except Exception:
                     pass
 

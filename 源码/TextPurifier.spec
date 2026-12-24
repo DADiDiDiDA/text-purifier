@@ -19,6 +19,14 @@ for pkg in ("rapidocr_onnxruntime", "onnxruntime"):
     binaries += b
     hiddenimports += h
 
+# --- 扫描 PDF 渲染（PyMuPDF / fitz）---
+# v1.4.8：ocr_pdf_page() 用 fitz 渲染扫描 PDF 页面；不收集时打包后静默返回空。
+for pkg in ("fitz", "pymupdf"):
+    d, b, h = collect_all(pkg)
+    datas += d
+    binaries += b
+    hiddenimports += h
+
 # --- 其它需要收集数据的库 ---
 for pkg in ("ebooklib", "opencc", "chardet", "charset_normalizer", "bs4", "lxml"):
     try:

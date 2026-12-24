@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import ctypes
+import io
 import json
 import os
 import re
@@ -36,7 +37,7 @@ from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl, StatTile, 
                      Toast, SectionHeading, Divider, StatusBadge, ProgressBar,
                      ScoreRing, HelpIcon, GlyphIcon, IconButton, ArrowSpinBox)
 
-APP_VERSION = "1.4.7"
+APP_VERSION = "1.4.8"
 
 LOG_KEEP_DAYS = 7       # 日志保留天数：启动时清理更早的日志
 LOG_ROTATE_SIZE = 1 << 20  # batch.log 超过 1MB 时轮转为 batch.log.old
@@ -1137,7 +1138,8 @@ class MainWindow(QWidget):
         key = self.tpl_combo.currentData()
         proc = self.cfg.setdefault("processing", {})
         proc["template"] = key
-        proc["rule_overrides"] = {}
+        # I12（v1.4.8 / H-20）：切模板不覆盖用户手动开关，rule_overrides 原样保留；
+        # 仅「恢复模板默认」按钮（_reset_rules）会清空 overrides。
         save_config(self.cfg)
         # 同步模板说明
         try:
@@ -1881,8 +1883,34 @@ class MainWindow(QWidget):
 
 # ------------------------------------------------------------------ 入口
 
+def _make_scanned_pdf_sample(path: str) -> None:
+    """生成真实扫描 PDF（仅含图片、无文本层），供 --selftest 端到端验证 OCR。"""
+    from core.ocr_engine import _get_pymupdf
+    from PIL import Image, ImageDraw, ImageFont
+
+    fitz = _get_pymupdf()
+    if fitz is None:
+        raise RuntimeError("PyMuPDF 不可用")
+
+    img = Image.new("RGB", (1000, 300), "white")
+    draw = ImageDraw.Draw(img)
+    try:
+        font = ImageFont.truetype(r"C:\Windows\Fonts\msyh.ttc", 48)
+    except Exception:
+        font = ImageFont.load_default()
+    draw.text((40, 50), "SCAN PDF OCR 2026", fill="black", font=font)
+    draw.text((40, 150), "第一章 扫描件测试", fill="black", font=font)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    doc = fitz.open()
+    page = doc.new_page(width=500, height=150)
+    page.insert_image(fitz.Rect(0, 0, 500, 150), stream=buf.getvalue())
+    doc.save(path)
+    doc.close()
+
+
 def run_selftest() -> int:
-    """打包后自检：验证核心处理与 OCR 引擎在 exe 内可用，结果写入日志文件。"""
+    """打包后自检：验证核心处理、OCR 引擎与扫描 PDF OCR 在 exe 内可用，结果写入日志文件。"""
     log_path = os.path.join(ROOT, "config", os.environ.get("TP_SELFTEST_NAME", "selftest.log"))
     os.makedirs(os.path.dirname(log_path), exist_ok=True)
     lines = ["=== 文本净化器自检 ==="]
@@ -1923,6 +1951,34 @@ def run_selftest() -> int:
     except Exception as e:
         lines.append(f"[OCR引擎] FAIL {e!r}")
         code = 1
+    # v1.4.8：真实扫描 PDF（无文本层）端到端检查，覆盖 fitz 渲染 → pypdf 分派 → RapidOCR
+    sample = os.path.join(ROOT, "config", "_selftest_scan.pdf")
+    try:
+        from core.ocr_engine import pdf_render_available
+        if not pdf_render_available():
+            lines.append("[扫描PDF OCR] FAIL (PyMuPDF/fitz 不可用)")
+            code = 1
+        else:
+            _make_scanned_pdf_sample(sample)
+            doc3 = pipeline_mod.Pipeline({
+                "output_formats": [], "save_report": False,
+                "use_ocr": True, "template": "webnovel",
+            }).process_file(sample)
+            scan_text = doc3.full_text()
+            hit = doc3.is_scanned and ("SCAN" in scan_text.upper() or "扫描" in scan_text)
+            lines.append(f"[扫描PDF OCR] {'OK' if hit else 'FAIL'} "
+                         f"扫描件={doc3.is_scanned} 识别={scan_text[:60]!r}")
+            if not hit:
+                code = 1
+    except Exception as e:
+        lines.append(f"[扫描PDF OCR] FAIL {e!r}")
+        code = 1
+    finally:
+        try:
+            if os.path.exists(sample):
+                os.remove(sample)
+        except OSError:
+            pass
     lines.append(f"=== 结果: {'通过' if code == 0 else '失败'} ===")
     with open(log_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines))
