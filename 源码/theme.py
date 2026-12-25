@@ -83,7 +83,7 @@ ACRYLIC_DARK = Palette(
     border="#AEB9D4", text="#EFF2F9", text_dim="#C2CADD", text_muted="#939DB4",
     accent="#6C9BFF", accent_hover="#8FB4FF", accent_on="#0A1224",
     accent_soft="#6C9BFF", success="#4AD3A0", warning="#F4BC5C", danger="#FF746B",
-    radius_card=18, radius_btn=10, radius_chip=10,
+    radius_card=14, radius_btn=8, radius_chip=8,
     card_alpha=0.085, border_alpha=0.14, window_alpha=0.74, support_blur=True,
     accent_tint="#27375C", shadow="#05070C", divider="#2A3040",
 )
@@ -94,7 +94,7 @@ ACRYLIC_LIGHT = Palette(
     border="#334158", text="#161B26", text_dim="#3E4860", text_muted="#4C566A",
     accent="#1E56D9", accent_hover="#1746BC", accent_on="#FFFFFF",
     accent_soft="#1E56D9", success="#0C6B4C", warning="#855607", danger="#B0332B",
-    radius_card=18, radius_btn=10, radius_chip=10,
+    radius_card=14, radius_btn=8, radius_chip=8,
     card_alpha=0.82, border_alpha=0.10, window_alpha=0.86, support_blur=True,
     accent_tint="#DCE7FF", shadow="#9AA6BD", divider="#D6DEEA",
 )
@@ -279,8 +279,10 @@ def build_qss(p: Palette) -> str:
     QLabel#tp-pagetitle {{ color: {p.text}; font-size: 17px; font-weight: 700; }}
     QLabel#tp-pagesub {{ color: {p.text_muted}; font-size: 12px; }}
     QLabel#tp-field {{ color: {p.text_dim}; font-size: 12px; font-weight: 600; }}
+    QLabel#tp-colhead {{ color: {p.text_muted}; font-size: 12px; font-weight: 700; }}
+    QLabel#tp-opt {{ color: {p.text}; font-size: 13px; font-weight: 500; }}
     QLabel#tp-hint {{ color: {p.text_muted}; font-size: 12px; }}
-    QLabel#tp-hintsm {{ color: {p.text_muted}; font-size: 11px; }}
+    QLabel#tp-hintsm {{ color: {p.text_muted}; font-size: 12px; }}
     QLabel#tp-cat {{ color: {p.text}; font-size: 13px; font-weight: 600; }}
     QLabel#tp-progress {{ color: {p.text_muted}; font-size: 12px; }}
     QLabel#tp-about {{ color: {p.text_dim}; font-size: 12px; line-height: 1.6; }}
@@ -315,6 +317,16 @@ def build_qss(p: Palette) -> str:
     QPushButton:hover {{ background: {rgba(p.text, 0.07)}; }}
     QPushButton:pressed {{ background: {rgba(p.text, 0.12)}; }}
     QPushButton:disabled {{ color: {p.text_muted}; background: transparent; }}
+
+    QPushButton#choicebtn {{
+        background: {rgba(p.text, 0.05)};
+        border: 1px solid {rgba(p.border, 0.20)};
+        color: {p.text};
+        padding: 4px 14px;
+        min-height: 20px;
+        border-radius: {_px_radius(btn_radius(p))};
+    }}
+    QPushButton#choicebtn:hover {{ background: {rgba(p.text, 0.09)}; border: 1px solid {rgba(p.accent, 0.45)}; }}
 
     QPushButton#primary {{
         background: {p.accent};

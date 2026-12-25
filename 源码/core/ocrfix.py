@@ -377,7 +377,17 @@ def repair_document(doc: Document,
     new_blocks: List[TextBlock] = []
 
     for bi, b in enumerate(doc.blocks):
-        if b.kind in (BlockKind.TITLE, BlockKind.VOLUME, BlockKind.CHAPTER, BlockKind.TOC):
+        if b.kind in (BlockKind.TITLE, BlockKind.VOLUME, BlockKind.CHAPTER, BlockKind.TOC,
+                 BlockKind.META, BlockKind.INTRO, BlockKind.AUTHOR):
+            # 标题/卷名/章名/目录不参与 OCR 字符修复，但繁简转换对标题同样生效
+            if convert in ("t2s", "s2t", "s2tw", "tw2s"):
+                converted = convert_chinese(b.text, convert, protected if protected else None)
+                if converted != b.text:
+                    hits.append(Hit("convert_chinese", HitAction.REPLACE, bi, 0, 0,
+                                    convert, "", context=b.text[:60], line=b.line))
+                    if not mark_only:
+                        new_blocks.append(b.clone(text=converted))
+                        continue
             new_blocks.append(b)
             continue
         cur = b.text

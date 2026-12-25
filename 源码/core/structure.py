@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import time
 from typing import Dict, List, Optional, Tuple
 
 from .models import BlockKind, Chapter, Document, Issue, Metadata, TextBlock, Volume
@@ -45,6 +47,39 @@ def cn_to_int(s: str) -> Optional[int]:
     return total + section + num
 
 
+ROMAN_FULL = {"Ⅰ": 1, "Ⅱ": 2, "Ⅲ": 3, "Ⅳ": 4, "Ⅴ": 5, "Ⅵ": 6, "Ⅶ": 7,
+              "Ⅷ": 8, "Ⅸ": 9, "Ⅹ": 10, "Ⅺ": 11, "Ⅻ": 12}
+
+# 章节编号的数字字符类（含罗马数字单字符）
+RE_CH_NUM = r"[0-9零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+"
+
+# 章节标题的编号前缀（单层；normalize 时循环剥除多层叠加）
+RE_CH_PREFIX = re.compile(
+    r"^\s*(?:第\s*" + RE_CH_NUM + r"\s*[章节回卷篇部集话折出幕场]"
+    r"|[Cc]hapter\s+[0-9IVXLC]+"
+    r"|Chapter\s*[0-9]+"
+    r"|[Vv]ol(?:ume)?\.?\s*[0-9IVXLC]+"
+    r"|[0-9]{1,5}\s*[、.．]"
+    r"|[IVXLC]{1,8}\s*[.、])\s*")
+
+
+def _roman_full_to_int(s: str):
+    total = 0
+    for ch in s:
+        v = ROMAN_FULL.get(ch)
+        if v is None:
+            return None
+        total += v
+    return total or None
+
+
+def _cn_or_roman(s: str) -> Optional[int]:
+    """编号字符类转换：常规中文数字用 cn_to_int；全单字符罗马数字（Ⅰ-Ⅻ）用映射。"""
+    if s and all(ch in ROMAN_FULL for ch in s):
+        return _roman_full_to_int(s)
+    return cn_to_int(s)
+
+
 def roman_to_int(s: str) -> Optional[int]:
     """罗马数字转整数。"""
     s = s.strip().upper()
@@ -63,17 +98,23 @@ def parse_chapter_number(title: str) -> Tuple[str, Optional[int]]:
     """从章节标题提取编号，返回 (原始编号串, 归一化整数)。"""
     s = title.strip()
     patterns = [
-        (r"第\s*([0-9零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+)\s*[章节回卷篇部集话折出幕场]", cn_to_int),
+        (r"第\s*(" + RE_CH_NUM + r")\s*[章节回卷篇部集话折出幕场]", _cn_or_roman),
         (r"[Cc]hapter\s+([0-9IVXLC]+)", lambda x: int(x) if x.isdigit() else roman_to_int(x)),
         (r"[Vv]ol(?:ume)?\.?\s*([0-9IVXLC]+)", lambda x: int(x) if x.isdigit() else roman_to_int(x)),
+        (r"^\s*卷\s*(" + RE_CH_NUM + r")", _cn_or_roman),
         (r"^\s*([0-9]{1,5})\s*[、.．章节回卷篇部集话]", lambda x: int(x)),
+        (r"^\s*([0-9]{1,5})\s*$", lambda x: int(x)),
+        (r"^\s*([0-9]{1,5})\s+(?=\S)", lambda x: int(x)),
         (r"^\s*([IVXLC]{1,8})\s*[.、]", roman_to_int),
     ]
     for pat, conv in patterns:
         m = re.search(pat, s)
         if m:
             raw = m.group(1)
-            return raw, conv(raw)
+            try:
+                return raw, conv(raw)
+            except Exception:
+                return raw, None
     return "", None
 
 
@@ -83,18 +124,26 @@ RE_TRAILING_NUM = re.compile(r"[\s\-—_·.]+[0-9]{1,4}\s*$")
 
 
 def normalize_chapter_title(raw: str, use_cn: bool = False) -> str:
-    """把章节标题标准化为「第X章 标题」。"""
+    """把章节标题标准化为「第X章 标题」。
+
+    v1.8.0：编号前缀循环剥除（最多 4 层，"第二章 第2章 xxx" → "第2章 xxx"），
+    正文开头与本章同号的编号一并去除，不再出现「第二章 第2章 xxx」叠加。
+    """
     number, num = parse_chapter_number(raw)
-    # 去掉原有的编号前缀
-    body = re.sub(r"^\s*(?:第\s*[0-9零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+\s*[章节回卷篇部集话折出幕场]"
-                  r"|[Cc]hapter\s+[0-9IVXLC]+"
-                  r"|[Vv]ol(?:ume)?\.?\s*[0-9IVXLC]+"
-                  r"|[0-9]{1,5}\s*[、.．]"
-                  r"|[IVXLC]{1,8}\s*[.、])\s*", "", raw).strip()
+    body = raw.strip()
+    for _ in range(4):
+        new_body = RE_CH_PREFIX.sub("", body, count=1).strip()
+        if new_body == body or not new_body:
+            break
+        body = new_body
     body = RE_TRAILING_NUM.sub("", body).strip(" :：·-—")
     if num is None:
         return raw.strip()
     number_str = _int_to_cn(num) if use_cn else str(num)
+    dup = re.compile(r"^第\s*" + re.escape(number_str) + r"\s*[章节回卷篇部集话]\s*")
+    body = dup.sub("", body).strip(" :：·-—")
+    if body and (body == number_str or body == str(num)):
+        body = ""
     if body:
         return f"第{number_str}章 {body}"
     return f"第{number_str}章"
@@ -130,18 +179,29 @@ def _int_to_cn(n: int) -> str:
     return str(n)
 
 
-def normalize_volume_title(raw: str) -> str:
-    """卷标题标准化为「第X卷 标题」。"""
-    m = re.search(r"第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[卷部篇]", raw)
-    if not m:
-        return raw.strip()
-    num = cn_to_int(m.group(1))
-    body = re.sub(r"^\s*第\s*[0-9零〇一二两三四五六七八九十百千万]+\s*[卷部篇]\s*", "", raw).strip()
-    n = _int_to_cn(num) if num is not None else m.group(1)
+def normalize_volume_title(raw: str, use_cn: bool = False) -> str:
+    """卷标题标准化为「第X卷 标题」（支持 第N卷 / 卷N 两种写法；默认阿拉伯数字）。"""
+    s = (raw or "").strip()
+    m = re.search(r"第\s*(" + RE_CH_NUM + r")\s*[卷部篇]", s)
+    if m:
+        num = _cn_or_roman(m.group(1))
+        body = re.sub(r"^\s*第\s*" + RE_CH_NUM + r"\s*[卷部篇]\s*", "", s).strip()
+    else:
+        m2 = re.match(r"^\s*卷\s*(" + RE_CH_NUM + r")\s*(.*)$", s)
+        if not m2:
+            return s
+        num = _cn_or_roman(m2.group(1))
+        body = m2.group(2).strip()
+    if num is None:
+        return s
+    n = _int_to_cn(num) if use_cn else str(num)
     return f"第{n}卷" + (f" {body}" if body else "")
 
 
 # ------------------------------------------------------------------ 分章
+
+_RE_SUPP = re.compile(r"（\s*补\s*）|\(\s*补\s*\)|【\s*补\s*】|\[\s*补\s*\]|补更|补发|重发|修订|补充章节|补章")
+
 
 def split_chapters(doc: Document, auto_split: bool = True,
                    normalize_titles: bool = True,
@@ -149,8 +209,34 @@ def split_chapters(doc: Document, auto_split: bool = True,
     """根据 CHAPTER / VOLUME 块把文档分章、分卷。
 
     number_style: arabic / chinese / keep
+
+    v1.8.0：
+    * 裸数字正文行（如 "9"）在编号衔接时提升为章节；
+    * 补充章（第N章（补）/补更/重发…）并入同编号主章，不再多计一章；
+    * 归一化标题回写到章节/卷标题块，正文与目录编号一致。
     """
-    use_cn = number_style == "chinese"
+    def _use_cn_for(txt: str) -> bool:
+        if number_style == "chinese":
+            return True
+        if number_style == "keep":
+            return bool(re.match(r"^\s*第\s*[零〇一二两三四五六七八九十百千万]+", txt or ""))
+        return False
+
+    # 预处理：裸数字正文行 → 章节（仅当编号与上一章衔接，避免把页码/年份当章节）
+    if auto_split:
+        last_num = 0
+        for b in doc.blocks:
+            if b.kind == BlockKind.CHAPTER:
+                _, num = parse_chapter_number(b.text)
+                if num:
+                    last_num = num
+            elif b.kind == BlockKind.BODY:
+                t = b.text.strip()
+                if re.fullmatch(r"[0-9]{1,4}", t):
+                    n = int(t)
+                    if last_num and n == last_num + 1:
+                        b.kind = BlockKind.CHAPTER
+
     chapters: List[Chapter] = []
     volumes: List[Volume] = []
     cur_chapter: Optional[Chapter] = None
@@ -158,6 +244,7 @@ def split_chapters(doc: Document, auto_split: bool = True,
     chapter_idx = 0
     volume_idx = 0
     pending_chapter_blocks: List[TextBlock] = []
+    supp_pairs: List[tuple] = []          # (补充章, 其标题块)
 
     def flush():
         nonlocal cur_chapter
@@ -173,8 +260,10 @@ def split_chapters(doc: Document, auto_split: bool = True,
             flush()
             pending_chapter_blocks = []
             cur_chapter = None
-            cur_volume = Volume(index=volume_idx, title=normalize_volume_title(b.text),
-                                raw_title=b.text)
+            vtitle = normalize_volume_title(b.text, _use_cn_for(b.text))
+            if normalize_titles:
+                b.text = vtitle
+            cur_volume = Volume(index=volume_idx, title=vtitle, raw_title=b.text)
             volumes.append(cur_volume)
             volume_idx += 1
             continue
@@ -187,24 +276,43 @@ def split_chapters(doc: Document, auto_split: bool = True,
                 volumes.append(cur_volume)
                 volume_idx += 1
             raw_num, num = parse_chapter_number(b.text)
-            title = normalize_chapter_title(b.text, use_cn) if normalize_titles else b.text.strip()
+            title = normalize_chapter_title(b.text, _use_cn_for(b.text)) if normalize_titles else b.text.strip()
             cur_chapter = Chapter(
                 index=chapter_idx, number=raw_num,
                 number_normalized=num or 0,
                 title=title, raw_title=b.text.strip(),
                 flags=[],
             )
+            if _RE_SUPP.search(b.text):
+                supp_pairs.append((cur_chapter, b))
+            if normalize_titles:
+                b.text = title          # 标题块回写归一化标题，正文与目录一致
             b.chapter_index = chapter_idx
             b.volume_index = cur_volume.index
             chapter_idx += 1
             continue
         if cur_chapter is None:
+            if not b.text.strip():
+                # 卷首空白块不建「卷首」章
+                b.chapter_index = -1
+                b.volume_index = cur_volume.index if cur_volume else -1
+                continue
             if b.kind in (BlockKind.TITLE, BlockKind.AUTHOR, BlockKind.INTRO,
                           BlockKind.META, BlockKind.TOC):
                 # 卷首元数据/目录/书名页不属于正文，不创建「卷首」章节
                 b.chapter_index = -1
                 b.volume_index = cur_volume.index if cur_volume else -1
                 continue
+            if b.kind == BlockKind.BODY:
+                _t = b.text.strip()
+                # 卷首页：书名行（短、无句末标点）或「作者：/简介：」等键值行，不算正文章节
+                _front = (re.match(r"^(书名|作者|著者|author|简介|内容简介|内容提要|摘要|"
+                                   r"更新时间|字数|标签|出版社|语言)\s*[:：]", _t, re.I)
+                          or (len(_t) <= 20 and not re.search(r"[。！？；，,.!?;]", _t)))
+                if _front:
+                    b.chapter_index = -1
+                    b.volume_index = cur_volume.index if cur_volume else -1
+                    continue
             if auto_split:
                 # 未分章前的正文归入「卷首」章，占用一个独立 index
                 if cur_volume is None:
@@ -223,12 +331,46 @@ def split_chapters(doc: Document, auto_split: bool = True,
     flush()
     doc.chapters = chapters
     doc.volumes = volumes
-    doc.report.chapter_stats = {
-        "chapter_count": len(chapters),
-        "volume_count": len(volumes),
-        "total_words": sum(c.word_count for c in chapters),
-    }
 
+    # 补充章合并：与同编号主章合并（正文保留、不新增章、标题行移除）
+    if auto_split and supp_pairs:
+        by_num: Dict[int, Chapter] = {}
+        for c in chapters:
+            by_num.setdefault(c.number_normalized, c)
+        merged_ids = set()
+        merged_old = set()
+        for c, tblock in supp_pairs:
+            base = by_num.get(c.number_normalized)
+            if base is not None and base is not c:
+                base.blocks.extend(c.blocks)
+                for bb in c.blocks:
+                    bb.chapter_index = base.index
+                base.word_count += c.word_count
+                merged_ids.add(id(c))
+                merged_old.add(c.index)
+                doc.blocks = [bb for bb in doc.blocks if bb is not tblock]
+            else:
+                c.flags.append("supplement")
+        if merged_ids:
+            doc.chapters = [c for c in chapters if id(c) not in merged_ids]
+            remap = {}
+            for new_idx, c in enumerate(doc.chapters):
+                if c.index != new_idx:
+                    remap[c.index] = new_idx
+                    c.index = new_idx
+            for b in doc.blocks:
+                if b.chapter_index in remap:
+                    b.chapter_index = remap[b.chapter_index]
+            for v in doc.volumes:
+                v.chapters = [ci for ci in v.chapters if ci not in merged_old]
+                v.chapters = [remap.get(ci, ci) for ci in v.chapters]
+
+    sync_chapters(doc)
+    doc.report.chapter_stats = {
+        "chapter_count": len(doc.chapters),
+        "volume_count": len(doc.volumes),
+        "total_words": sum(c.word_count for c in doc.chapters),
+    }
 
 def sync_chapters(doc: Document) -> None:
     """在 blocks 被改写（排版/去重/清洗）后，重新同步各章节的 blocks 与字数。
@@ -409,3 +551,99 @@ def repair_chapter_boundaries(doc: Document) -> int:
                 b.kind = BlockKind.CHAPTER
                 fixed += 1
     return fixed
+
+
+# ------------------------------------------------------------------ 标题优化
+
+# 常见站点/广告噪声词（用于识别标题中的推广尾巴与括号注水）
+_TITLE_NOISE_WORDS = (
+    r"www\.|https?://|\.com\b|\.net\b|\.org\b|\.cn\b|笔趣阁|小说网|文学网|中文网|"
+    r"阅读网|全书网|最新章节|全文阅读|全文下载|无弹窗|手机阅读|免费阅读|"
+    r"TXT下载|全集下载|收藏本站|加入书签|推荐票|月票|首发|完结"
+)
+_TITLE_NOISE = re.compile(_TITLE_NOISE_WORDS, re.I)
+
+
+def optimize_title(text: str) -> str:
+    """优化书名/文档标题：去掉站点名、广告括号、推广尾巴与多余空白。
+
+    只处理标题本身，不改动正文；对没有噪声的标题保持原样。
+    """
+    if not text:
+        return text
+    s = text.strip()
+    # 1) 去掉包含噪声词的括号片段：【...】[...](...)（...）
+    for pat in (
+        r"【[^】]*" + _TITLE_NOISE_WORDS + r"[^】]*】",
+        r"\[[^\]]*" + _TITLE_NOISE_WORDS + r"[^\]]*\]",
+        r"（[^）]*" + _TITLE_NOISE_WORDS + r"[^）]*）",
+        r"\([^)]*" + _TITLE_NOISE_WORDS + r"[^)]*\)",
+    ):
+        s = re.sub(pat, "", s, flags=re.I)
+    # 2) 去掉分隔符后面的站点尾巴：书名 - xxx小说网 / 书名_www.xxx.com
+    s = re.sub(
+        r"\s*[-_|—–~·:：]\s*[^-_|—–~·:：]*" + _TITLE_NOISE_WORDS + r"[^-_|—–~·:：]*$",
+        "", s, flags=re.I)
+    # 3) 去掉首尾装饰符号与书名号
+    s = s.strip(" \t\r\n《》<>\"'“”‘’·•")
+    # 4) 压缩连续空白
+    s = re.sub(r"\s+", " ", s).strip()
+    return s or text.strip()
+
+
+def sanitize_filename(name: str, fallback: str = "文本") -> str:
+    """把标题清洗为可用的文件名（去掉系统非法字符）。"""
+    s = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", (name or "").strip())
+    s = s.strip(" ._-")
+    if len(s) > 80:
+        s = s[:80].rstrip(" ._-")
+    return s or fallback
+
+
+# 输出文件名模板可用变量
+NAME_TEMPLATE_VARS = ("书名", "作者", "原文件名", "章节", "章节数", "日期")
+
+
+def render_name_template(template: str, *, title: str = "", author: str = "",
+                         source_stem: str = "", chapter: str = "",
+                         chapter_count: int = 0) -> str:
+    """根据模板生成输出相对路径（支持 `/` 或 `\\` 创建子目录）。
+
+    变量：{书名} {作者} {原文件名} {章节} {章节数} {日期}
+    - 变量值为空时该段自动省略（如无作者则 {书名}-{作者} → 书名），不会出现「未知作者」；
+    - 分隔符收拢为单个 `-`，首尾多余分隔符剔除；
+    - 未知变量会被清除；每个路径片段都会做文件名安全清洗。
+    """
+    tpl = (template or "").strip()
+    if not tpl:
+        return source_stem
+    values = {
+        "书名": (title or source_stem or "未命名").strip(),
+        "作者": (author or "").strip(),
+        "原文件名": (source_stem or "未命名").strip(),
+        "章节": (chapter or "").strip(),
+        "章节数": f"{chapter_count}章" if chapter_count else "",
+        "日期": time.strftime("%Y%m%d"),
+    }
+    # v1.8.0：先按模板自身的路径分隔符切段，再在段内替换变量 ——
+    # 变量值（书名/章节标题等）里出现的 / \ 会被 sanitize_filename 替换为 _，
+    # 不会再被误当作子目录切分（如书名 "123/45678" → 单个文件 123_45678）。
+    parts: List[str] = []
+    for seg in re.split(r"[\\/]+", tpl):
+        if not seg:
+            continue
+        for key, val in values.items():
+            seg = seg.replace("{" + key + "}", val)
+        # 清除未被替换的占位符（含花括号），避免产生奇怪文件名
+        seg = re.sub(r"\{[^{}]*\}", "", seg)
+        # 分隔符收拢：连续/带空白的 - _ — – 折叠为单个 -；首尾多余分隔符剔除
+        seg = re.sub(r"\s*[-_—–]+\s*", "-", seg)
+        seg = seg.strip().strip("-_. ")
+        if not seg:
+            continue
+        safe = sanitize_filename(seg, "")
+        if safe:
+            parts.append(safe)
+    if not parts:
+        return source_stem
+    return os.path.join(*parts)

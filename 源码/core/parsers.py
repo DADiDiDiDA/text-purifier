@@ -27,12 +27,14 @@ RE_CHAPTER = re.compile(
     r"^\s*(?:第\s*[0-9零〇一二两三四五六七八九十百千万壹贰叁肆伍陆柒捌玖拾佰仟]+\s*[章节回卷篇部集话折出幕场]"
     r"|[Cc]hapter\s+[0-9IVXLC]+"
     r"|Chapter\s*[0-9]+"
+    r"|第\s*[ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩⅪⅫ]+\s*[章节回卷篇部集话折出幕场]"
     r"|[0-9]{1,4}\s*[、.．]\s*\S"
     r"|[0-9]{1,4}\s*[章节回卷篇部集话]"
     r"|[IVXLC]{1,8}\s*[.、]?\s*$)"
 )
 RE_VOLUME = re.compile(r"^\s*(?:第\s*[0-9零〇一二两三四五六七八九十百千万]+\s*[卷部篇]"
-                       r"|[Vv]olume\s+[0-9IVXLC]+|[Vv]ol\.\s*[0-9]+)")
+                       r"|[Vv]olume\s+[0-9IVXLC]+|[Vv]ol\.\s*[0-9]+"
+                       r"|卷\s*[0-9零〇一二两三四五六七八九十百千万]+)")
 RE_TOC_LINE = re.compile(r"(?:\.{3,}|…{2,}|—{2,}|- {2,})\s*[0-9]{1,4}\s*$|"
                          r"^\s*(?:目录|目\s*次|contents?|table\s+of\s+contents)\s*$", re.I)
 RE_INTRO = re.compile(r"^\s*(?:内容简介|简介|内容简介：|内容提要|摘要|abstract|synopsis|description)\s*[:：]?\s*$", re.I)

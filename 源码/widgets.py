@@ -11,10 +11,10 @@ import math
 
 from PySide6.QtCore import (QEvent, QPoint, QPointF, QPropertyAnimation, QRect, QRectF,
                             QSize, Qt, QTimer, QVariantAnimation, Signal)
-from PySide6.QtGui import (QColor, QFont, QFontMetrics, QIcon, QLinearGradient,
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QFontMetrics, QIcon, QLinearGradient,
                            QPainter, QPainterPath, QPen, QPixmap)
-from PySide6.QtWidgets import (QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
-                               QPushButton, QSizePolicy, QSpinBox, QToolTip,
+from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel,
+                               QMenu, QPushButton, QSizePolicy, QSpinBox, QToolTip,
                                QVBoxLayout, QWidget)
 
 from theme import (THEME, card_color, glyph_font, qc, rgba, btn_radius, UI_FONT_FAMILIES)
@@ -214,7 +214,13 @@ class IconButton(QPushButton):
 
 
 class Card(QFrame):
-    """玻璃卡片容器：柔和阴影 + 顶部高光 + 可 hover 抬升。"""
+    """玻璃卡片容器：顶部高光 + 侧边强调色 + 细边框。
+
+    v1.6.1：移除 QGraphicsDropShadowEffect —— Qt 挂上图形特效后会把整个控件
+    离屏栅格化到 QImage，ClearType 亚像素渲染被禁用，卡内所有文字退化成
+    灰阶抗锯齿（实测整体发糊）。阴影放弃：用 paintEvent 的细边框 + 顶部高光
+    拉开层次，文字恢复清晰。
+    """
 
     def __init__(self, parent=None, radius: int | None = None, hoverable: bool = False):
         super().__init__(parent)
@@ -223,19 +229,6 @@ class Card(QFrame):
         self._radius = radius
         self.setObjectName("glasscard")
         self.setAttribute(Qt.WA_StyledBackground, True)
-        self._shadow = QGraphicsDropShadowEffect(self)
-        self._shadow.setBlurRadius(20)
-        self._shadow.setOffset(0, 4)
-        self._update_shadow(False)
-        self.setGraphicsEffect(self._shadow)
-
-    def _update_shadow(self, hover: bool):
-        p = THEME.p
-        c = QColor(p.shadow or p.bg)
-        c.setAlphaF(0.30 if hover and self._hoverable else 0.20)
-        self._shadow.setColor(c)
-        self._shadow.setBlurRadius(26 if hover else 18)
-        self._shadow.setOffset(0, 6 if hover else 3)
 
     def paintEvent(self, event):
         p = THEME.p
@@ -258,20 +251,18 @@ class Card(QFrame):
         side.setColorAt(0, qc(p.accent, 0.045 if p.dark else 0.020))
         side.setColorAt(0.5, qc(p.accent, 0))
         painter.fillPath(path, side)
-        painter.setPen(QPen(qc(p.border, p.border_alpha + (0.04 if self._hover and self._hoverable else 0)), 1))
+        painter.setPen(QPen(qc(p.border, p.border_alpha + (0.10 if self._hover and self._hoverable else 0)), 1))
         painter.drawPath(path)
 
     def enterEvent(self, event):
         if self._hoverable:
             self._hover = True
-            self._update_shadow(True)
             self.update()
         super().enterEvent(event)
 
     def leaveEvent(self, event):
         if self._hoverable:
             self._hover = False
-            self._update_shadow(False)
             self.update()
         super().leaveEvent(event)
 
@@ -525,7 +516,6 @@ class SegmentedControl(QFrame):
             lay.addWidget(b)
             self._buttons.append(b)
         self.setObjectName("seg")
-        self.setStyleSheet("QFrame#seg { background: transparent; }")
         self._refresh()
 
     def set_current(self, idx: int, emit: bool = True):
@@ -541,6 +531,10 @@ class SegmentedControl(QFrame):
 
     def _refresh(self):
         p = THEME.p
+        # v1.7.1：给分段控件加可见轨道背景（此前透明导致未选中项像漂浮文字）
+        self.setStyleSheet(
+            f"QFrame#seg {{ background: {rgba(p.text, 0.06)}; "
+            f"border: 1px solid {rgba(p.text, 0.12)}; border-radius: 10px; }}")
         for i, b in enumerate(self._buttons):
             if i == self.current:
                 b.setStyleSheet(f"""
@@ -618,6 +612,102 @@ class Tag(QLabel):
                 border: 1px solid {rgba(c, 0.22)};
                 border-radius: 10px; padding: 3px 10px; font-size: 12px; }}
         """)
+
+
+class MetricCell(QWidget):
+    """指标单元：小图标 + 眉题标签在上，数值在下（报告中心概览用）。"""
+
+    def __init__(self, label: str, value: str = "--", color: str = "",
+                 glyph: str = "", parent=None):
+        super().__init__(parent)
+        self._accent = color
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(5)
+        head = QHBoxLayout()
+        head.setContentsMargins(0, 0, 0, 0)
+        head.setSpacing(6)
+        self._icon = GlyphIcon(glyph, 16, color) if glyph else None
+        if self._icon is not None:
+            self._icon.setStyleSheet("background: transparent;")
+            head.addWidget(self._icon, 0, Qt.AlignVCenter)
+        self._name = QLabel(label)
+        self._name.setObjectName("tp-colhead")
+        head.addWidget(self._name)
+        head.addStretch(1)
+        lay.addLayout(head)
+        self.value_label = QLabel(value)
+        lay.addWidget(self.value_label)
+        self.refresh_theme()
+
+    def set_value(self, v: str):
+        self.value_label.setText(str(v))
+
+    def refresh_theme(self):
+        p = THEME.p
+        self.value_label.setStyleSheet(
+            f'font-size: 17px; font-weight: 700; color: {self._accent or p.text};'
+            f'background: transparent;')
+        if self._icon is not None and hasattr(self._icon, "refresh_theme"):
+            self._icon.refresh_theme()
+        self._name.setStyleSheet("background: transparent;")
+
+
+class ChoiceButton(QPushButton):
+    """单选弹层：点击弹出选择菜单（互斥项选一），按钮文字随选择更新。
+
+    用于「繁简转换（不转换/转简体/转繁体）」「明暗模式（跟随系统/浅色/深色）」
+    这类多选一场景，替代一排互斥开关；菜单由系统渲染，离屏/缩放下都清晰。
+    """
+
+    changed = Signal(str)
+
+    def __init__(self, options, value="", label: str = "", parent=None):
+        super().__init__(parent)
+        # options: [(value, label), ...]
+        self._options = list(options)
+        self._label = label
+        self._value = value if any(v == value for v, _ in self._options) else (
+            self._options[0][0] if self._options else "")
+        self.setObjectName("choicebtn")
+        self.setCursor(Qt.PointingHandCursor)
+        menu = QMenu(self)
+        self._group = QActionGroup(menu)
+        self._group.setExclusive(True)
+        self._actions = {}
+        for v, text in self._options:
+            act = QAction(text, menu)
+            act.setCheckable(True)
+            act.setChecked(v == self._value)
+            act.triggered.connect(lambda _checked=False, val=v: self._pick(val))
+            self._group.addAction(act)
+            menu.addAction(act)
+            self._actions[v] = act
+        self.setMenu(menu)
+        self._sync_text()
+
+    def value(self) -> str:
+        return self._value
+
+    def set_value(self, v: str, emit: bool = False):
+        if v == self._value or v not in self._actions:
+            return
+        self._value = v
+        self._actions[v].setChecked(True)
+        self._sync_text()
+        if emit:
+            self.changed.emit(v)
+
+    def _pick(self, v: str):
+        if v == self._value:
+            return
+        self._value = v
+        self._sync_text()
+        self.changed.emit(v)
+
+    def _sync_text(self):
+        text = next((t for v, t in self._options if v == self._value), "")
+        self.setText(f"{self._label}：{text}" if self._label else text)
 
 
 class StatusBadge(QLabel):

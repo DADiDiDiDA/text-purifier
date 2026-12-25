@@ -36,6 +36,7 @@ DEFAULT_RULES: List[RuleSpec] = [
     RuleSpec("request_support", "去除求收藏求月票等", "noise"),
     RuleSpec("author_words", "剥离作者有话说", "noise"),
     RuleSpec("anti_piracy_notice", "去除防盗章提示", "noise"),
+    RuleSpec("price_info", "去除价格/充值行", "noise"),
     RuleSpec("html_tag", "去除HTML/脚本", "noise"),
     RuleSpec("zero_width", "去零宽字符", "noise"),
     RuleSpec("duplicate_paragraph", "段落去重", "noise"),
@@ -87,7 +88,7 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "rules": {
             "url": True, "domain": True, "qq_group": True, "wechat": True,
             "email": True, "telephone": True, "pirate_watermark": True,
-            "request_support": True, "author_words": True, "anti_piracy_notice": True,
+            "request_support": True, "author_words": True, "anti_piracy_notice": True, "price_info": True,
             "html_tag": True, "zero_width": True, "duplicate_paragraph": True,
             "duplicate_line": True, "duplicate_chapter": True,
             "ocr_char": False, "punct_ocr": False, "fullwidth": True, "merge_lines": False,
@@ -118,7 +119,7 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "rules": {
             "url": True, "domain": True, "qq_group": True, "wechat": True,
             "email": True, "telephone": True, "pirate_watermark": False,
-            "request_support": False, "author_words": False, "anti_piracy_notice": False,
+            "request_support": False, "author_words": False, "anti_piracy_notice": False, "price_info": True,
             "html_tag": True, "zero_width": True, "duplicate_paragraph": True,
             "duplicate_line": True, "duplicate_chapter": True,
             "ocr_char": False, "punct_ocr": False, "fullwidth": True, "merge_lines": False,
@@ -149,7 +150,7 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "rules": {
             "url": True, "domain": True, "qq_group": True, "wechat": True,
             "email": True, "telephone": True, "pirate_watermark": True,
-            "request_support": True, "author_words": True, "anti_piracy_notice": True,
+            "request_support": True, "author_words": True, "anti_piracy_notice": True, "price_info": True,
             "html_tag": True, "zero_width": True, "duplicate_paragraph": True,
             "duplicate_line": True, "duplicate_chapter": True,
             "ocr_char": True, "punct_ocr": True, "fullwidth": True, "merge_lines": True,
@@ -180,7 +181,7 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "rules": {
             "url": True, "domain": True, "qq_group": False, "wechat": False,
             "email": True, "telephone": False, "pirate_watermark": True,
-            "request_support": True, "author_words": True, "anti_piracy_notice": False,
+            "request_support": True, "author_words": True, "anti_piracy_notice": False, "price_info": True,
             "html_tag": True, "zero_width": True, "duplicate_paragraph": True,
             "duplicate_line": True, "duplicate_chapter": True,
             "ocr_char": False, "punct_ocr": False, "fullwidth": False, "merge_lines": False,
@@ -211,7 +212,7 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
         "rules": {
             "url": True, "domain": True, "qq_group": True, "wechat": True,
             "email": True, "telephone": True, "pirate_watermark": True,
-            "request_support": True, "author_words": True, "anti_piracy_notice": True,
+            "request_support": True, "author_words": True, "anti_piracy_notice": True, "price_info": True,
             "html_tag": True, "zero_width": True, "duplicate_paragraph": True,
             "duplicate_line": True, "duplicate_chapter": True,
             "ocr_char": True, "punct_ocr": True, "fullwidth": True, "merge_lines": True,

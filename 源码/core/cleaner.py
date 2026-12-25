@@ -114,6 +114,11 @@ def build_rules(enabled: Optional[Set[str]] = None) -> List[_Rule]:
               r"(?:防盗章|本章防盗.{0,20}|请\s*\d+\s*分钟[后再来看]|"
               r"本章为防盗|订阅后才能看|此章为替换章|本章内容重复|章节缺失占位|"
               r"请勿订阅本章|本章无需订阅)[^\n]{0,40}", "", extract="ads"),
+        # 价格 / 充值 / 广告合作等站点价签行（整行删除）
+        _Rule("price_info",
+              r"(?:^|\n)\s*[（(]?\s*(?:价格|售价|单价|定价|折扣价|优惠价|原价|现价|"
+              r"充值|广告|商务合作|广告合作)\s*[:：][^\n]{0,60}",
+              "", flags=re.M, extract="ads"),
         # --- 乱码 / 隐藏字符 ---
         _Rule("zero_width", r"[\u200b\u200c\u200d\u2060\ufeff\u00ad]", ""),
         _Rule("replacement_char", r"\ufffd{2,}", ""),
@@ -279,6 +284,9 @@ def clean_document(doc: Document, rules: Optional[List[_Rule]] = None,
         # R-01：广告子串被删后若引号内变空，连同空引号一起清除，不留 '' / "" / “”
         if not mark_only:
             cur = _strip_new_empty_quotes(text, cur)
+        if not mark_only and b.kind == BlockKind.BODY and text.strip() and not cur.strip():
+            # 整块内容被清除（价格/广告/水印行）→ 移除该块，不留空行
+            continue
         if cur != text or mark_only:
             new_blocks.append(b.clone(text=cur))
         else:

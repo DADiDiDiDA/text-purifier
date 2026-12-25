@@ -220,6 +220,7 @@ class Document:
     read_order: str = "horizontal"     # horizontal / vertical
     column_count: int = 1
     is_scanned: bool = False
+    original_blocks: List[str] = field(default_factory=list)  # 净化前原文（对比预览用）
 
     def full_text(self) -> str:
         return "\n".join(b.text for b in self.blocks)

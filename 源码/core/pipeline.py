@@ -11,7 +11,7 @@ import time
 from typing import Callable, Dict, List, Optional
 
 from . import cleaner, ocrfix, quality, structure
-from .exporters import export_document
+from .exporters import SUPPORTED_OUTPUT, export_document
 from .formatter import FormatOptions, format_document, normalize_scene_separators
 from .models import BlockKind, Document, TextBlock, now_iso
 from .ocr_engine import ocr_pdf_page
@@ -37,6 +37,14 @@ DEFAULT_PIPELINE_OPTIONS: Dict = {
     "use_ocr": True,
     "scene_style": "star",
     "output_dir": "",
+    # 标题与输出行为
+    "optimize_title": False,
+    "zh_convert": "auto",          # auto=跟随模板规则；none / t2s / s2t
+    "overwrite_original": False,   # 直接覆盖：输出到原文件同目录
+    "add_suffix": False,            # 输出文件名是否追加处理后后缀（默认关闭）
+    "output_suffix": ".净化版",
+    "keep_original": False,         # 是否在输出目录保留转换前的原件副本
+    "filename_template": "",       # 输出文件名模板，如 {作者}/{书名}/{章节}
 }
 
 
@@ -88,6 +96,7 @@ class Pipeline:
         report.started_at = now_iso()
         report.rules_applied = sorted(self.rules.enabled_ids())
         original_blocks = [b.text for b in doc.blocks]
+        doc.original_blocks = list(original_blocks)
 
         if doc.report.errors:
             return doc
@@ -101,7 +110,7 @@ class Pipeline:
         need_clean = bool(enabled & {
             "url", "domain", "qq_group", "wechat", "email", "telephone",
             "pirate_watermark", "request_support", "author_words",
-            "anti_piracy_notice", "html_tag", "zero_width",
+            "anti_piracy_notice", "price_info", "html_tag", "zero_width",
             "duplicate_paragraph", "duplicate_line",
         }) or bool(compiled_custom) or bool(self.rules.blacklist)
         if need_clean:
@@ -120,9 +129,15 @@ class Pipeline:
         # 3. OCR 与乱码修复 / 繁简转换
         prog(40, 100, "OCR修复")
         ocr_opts = self.rules.ocrfix_opts()
-        convert = "none"
-        if self.rules.is_enabled("traditional"):
-            convert = ocr_opts.get("convert", "t2s")
+        zh_choice = (self.opts.get("zh_convert") or "auto").lower()
+        if zh_choice in ("t2s", "s2t", "s2tw", "tw2s"):
+            convert = zh_choice
+        elif zh_choice == "none":
+            convert = "none"
+        else:
+            convert = "none"
+            if self.rules.is_enabled("traditional"):
+                convert = ocr_opts.get("convert", "t2s")
         ocrfix.repair_document(
             doc,
             enable_ocr_chars=self.rules.is_enabled("ocr_char"),
@@ -165,6 +180,33 @@ class Pipeline:
             number_style=number_style,
         )
         structure.extract_metadata(doc)
+        # 标题优化：清理书名/标题中的站点名与广告噪声；繁简转换对标题同样生效
+        optimize_title = bool(self.opts.get("optimize_title"))
+        if optimize_title:
+            for b in doc.blocks:
+                if b.kind == BlockKind.TITLE:
+                    t = structure.optimize_title(b.text)
+                    if convert != "none" and t:
+                        t = ocrfix.convert_chinese(t, convert, self.rules.whitelist or None)
+                    if t and t != b.text:
+                        b.text = t
+            if doc.metadata.title:
+                t = structure.optimize_title(doc.metadata.title)
+                if convert != "none" and t:
+                    t = ocrfix.convert_chinese(t, convert, self.rules.whitelist or None)
+                if t:
+                    doc.metadata.title = t
+            structure.sync_chapters(doc)
+        elif convert != "none" and doc.metadata.title:
+            doc.metadata.title = ocrfix.convert_chinese(
+                doc.metadata.title, convert, self.rules.whitelist or None)
+        # 元数据（作者/简介/出版社等）同样做繁简转换，避免封面信息与正文不一致
+        if convert != "none":
+            _conv = lambda v: ocrfix.convert_chinese(v, convert, self.rules.whitelist or None) if v else v
+            doc.metadata.title = _conv(doc.metadata.title)
+            doc.metadata.author = _conv(doc.metadata.author)
+            doc.metadata.intro = _conv(doc.metadata.intro)
+            doc.metadata.publisher = _conv(doc.metadata.publisher)
         # 同步元数据到报告（报告持有独立 Metadata 实例）
         report.metadata = doc.metadata
         if self.rules.is_enabled("missing_chapter") or self.rules.is_enabled("chapter_words"):
@@ -231,6 +273,27 @@ class Pipeline:
             os.path.dirname(path), "净化输出")
         if not basename:
             basename = os.path.splitext(os.path.basename(path))[0]
+        overwrite_original = bool(self.opts.get("overwrite_original"))
+        add_suffix = bool(self.opts.get("add_suffix", False))
+        output_suffix = self.opts.get("output_suffix") or ".净化版"
+        keep_original = bool(self.opts.get("keep_original"))
+        if overwrite_original:
+            out_dir = os.path.dirname(os.path.abspath(path))
+        elif optimize_title and doc.metadata.title:
+            # 标题优化开启时，用优化后的标题作为输出文件名（保留批量时的相对子目录）
+            parent = os.path.dirname(basename)
+            leaf = structure.sanitize_filename(
+                doc.metadata.title, os.path.basename(basename))
+            basename = os.path.join(parent, leaf) if parent else leaf
+
+        # 输出文件名模板：直接按模板生成路径；含 {章节} 时按章拆分输出
+        template = (self.opts.get("filename_template") or "").strip()
+        source_stem = os.path.splitext(os.path.basename(path))[0]
+        chapter_split = bool(template) and "{章节}" in template and bool(doc.chapters)
+        if template and not chapter_split:
+            basename = structure.render_name_template(
+                template, title=doc.metadata.title, author=doc.metadata.author,
+                source_stem=source_stem, chapter_count=len(doc.chapters))
         effective_toc = self.opts["with_toc"] and self.rules.is_enabled("toc")
         if dry_run:
             # 干跑：只输出报告，不写净化版/原始版/差异版
@@ -239,7 +302,60 @@ class Pipeline:
                     doc, out_dir, basename,
                     formats=[], save_report=True,
                     save_extracted=False, with_toc=False, reading_layout=False,
+                    overwrite=False, add_suffix=True, suffix=".净化版",
                 )
+        elif chapter_split:
+            # 按章拆分：{章节} 替换为章节标题，每章各输出一个文件；epub/json 等整书格式写入「全本」
+            formats = [f.lower() for f in self.opts["output_formats"]
+                       if f.lower() in SUPPORTED_OUTPUT]
+            split_fmts = [f for f in formats if f in ("txt", "md", "html")]
+            whole_fmts = [f for f in formats if f in ("epub", "json")]
+            whole_name = structure.render_name_template(
+                template, title=doc.metadata.title, author=doc.metadata.author,
+                source_stem=source_stem, chapter="全本", chapter_count=len(doc.chapters))
+            whole_out = {}
+            if (whole_fmts or self.opts["save_report"] or self.opts["save_original"]
+                    or self.opts["save_diff"] or self.opts["save_extracted"]):
+                whole_out = export_document(
+                    doc, out_dir, whole_name,
+                    formats=whole_fmts,
+                    save_original=self.opts["save_original"],
+                    save_diff=self.opts["save_diff"],
+                    original_blocks=original_blocks,
+                    save_report=self.opts["save_report"],
+                    save_extracted=self.opts["save_extracted"],
+                    with_toc=effective_toc,
+                    reading_layout=self.opts["reading_layout"],
+                    overwrite=overwrite_original,
+                    add_suffix=add_suffix,
+                    suffix=output_suffix,
+                    source_path=path,
+                    keep_original=keep_original,
+                )
+            first_path = ""
+            for ch in doc.chapters:
+                ch_title = ch.title or f"第{ch.index + 1}章"
+                ch_name = structure.render_name_template(
+                    template, title=doc.metadata.title, author=doc.metadata.author,
+                    source_stem=source_stem, chapter=ch_title,
+                    chapter_count=len(doc.chapters))
+                head = TextBlock(kind=BlockKind.CHAPTER, text=ch_title,
+                                 chapter_index=ch.index)
+                sub = Document(blocks=[head] + list(ch.blocks),
+                               chapters=[ch], volumes=doc.volumes,
+                               metadata=doc.metadata, report=doc.report)
+                outs = export_document(
+                    sub, out_dir, ch_name, formats=split_fmts,
+                    save_original=False, save_diff=False, save_report=False,
+                    save_extracted=False, with_toc=False,
+                    reading_layout=self.opts["reading_layout"],
+                    overwrite=False, add_suffix=add_suffix,
+                    suffix=output_suffix, source_path="", keep_original=False,
+                )
+                if not first_path:
+                    first_path = next((outs[k] for k in split_fmts if k in outs), "")
+            doc.report.output_path = (first_path or whole_out.get("txt")
+                                      or next(iter(whole_out.values()), ""))
         else:
             export_document(
                 doc, out_dir, basename,
@@ -251,6 +367,11 @@ class Pipeline:
                 save_extracted=self.opts["save_extracted"],
                 with_toc=effective_toc,
                 reading_layout=self.opts["reading_layout"],
+                overwrite=overwrite_original,
+                add_suffix=add_suffix,
+                suffix=output_suffix,
+                source_path=path,
+                keep_original=keep_original,
             )
 
         report.duration_ms = int((time.time() - started) * 1000)
@@ -268,6 +389,9 @@ class Pipeline:
             opts = dict(self.opts)
             opts["output_formats"] = []
             opts["save_report"] = False
+            opts["save_extracted"] = False
+            opts["overwrite_original"] = False
+            opts["keep_original"] = False
             p = Pipeline(opts)
             p.set_rules(self.rules)
             doc = p.process_file(tmp, basename=filename)

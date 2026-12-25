@@ -57,7 +57,8 @@ class BatchState:
 def scan_folder(root: str, recursive: bool = True,
                 exclude: Optional[List[str]] = None) -> List[BatchTask]:
     """扫描文件夹中的可处理文件。"""
-    exclude = exclude or []
+    # 默认跳过输出/备份目录，避免把程序自己的产物当成待处理文件
+    exclude = list(exclude or []) + ["净化输出", "原件备份", ".git", "__pycache__", "venv", ".venv"]
     tasks: List[BatchTask] = []
     if os.path.isfile(root):
         ext = os.path.splitext(root)[1].lower().lstrip(".")
@@ -73,6 +74,9 @@ def scan_folder(root: str, recursive: bool = True,
         for fn in filenames:
             ext = os.path.splitext(fn)[1].lower().lstrip(".")
             if ext not in SUPPORTED:
+                continue
+            # 跳过已处理产物
+            if ".净化版." in fn or ".原始版." in fn or ".差异版." in fn or ".处理报告." in fn:
                 continue
             full = os.path.join(dirpath, fn)
             rel = os.path.relpath(full, root)
@@ -102,9 +106,30 @@ class BatchProcessor:
             self.state.source_dir = self.source_dir
         self._lock = threading.Lock()
         self._cancelled = False
+        # 暂停/继续：事件置位＝运行，清除＝暂停（工作线程在取任务前等待）
+        self._pause_event = threading.Event()
+        self._pause_event.set()
 
     def cancel(self) -> None:
         self._cancelled = True
+        self._pause_event.set()   # 取消时唤醒暂停中的线程，避免卡死
+
+    def pause(self) -> None:
+        """暂停队列：已在执行的任务会完成，其余任务等待直到 resume()。"""
+        self._pause_event.clear()
+        self._log("=== 已暂停批量任务 ===")
+
+    def resume(self) -> None:
+        """继续暂停的队列。"""
+        self._pause_event.set()
+        self._log("=== 继续批量任务 ===")
+
+    def is_paused(self) -> bool:
+        return not self._pause_event.is_set()
+
+    def _wait_if_paused(self) -> None:
+        while not self._pause_event.is_set() and not self._cancelled:
+            self._pause_event.wait(0.1)
 
     def _log(self, msg: str) -> None:
         if not self.log_path:
@@ -137,6 +162,7 @@ class BatchProcessor:
             progress: Optional[Callable[[int, int, str], None]] = None) -> Dict[str, BatchTask]:
         """执行批量任务。返回 {路径: 任务}。"""
         self._cancelled = False
+        self._pause_event.set()
         pending = list(tasks)
         if resume:
             pending = []
@@ -164,6 +190,10 @@ class BatchProcessor:
                     # 捕获 BaseException（含 SystemExit/KeyboardInterrupt 子类）：
                     # 单个任务的极端异常不得中断整批；记为 failed 后继续处理其它任务。
                     output, error = "", f"{type(e).__name__}: {e}"
+                # 暂停期间被取消：该任务未真正执行，保持 pending 不记为完成
+                if error is None and self._cancelled:
+                    t.status = "pending"
+                    continue
                 t.output = output
                 t.error = error
                 t.status = "failed" if error else "done"
@@ -197,6 +227,10 @@ class BatchProcessor:
         return results
 
     def _safe_process(self, t: BatchTask):
+        # 暂停时阻塞在工作线程内（不占 CPU）；取消时返回哨兵 ("", None)
+        self._wait_if_paused()
+        if self._cancelled:
+            return "", None
         try:
             out = self.processor(t)
             return out, ""

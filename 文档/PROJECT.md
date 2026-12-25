@@ -2,7 +2,7 @@
 
 > 面向接手本项目的 AI / 新维护者。目标：5 分钟内建立系统模型、知道哪些约束不能破、改完怎么验证。
 > 用户视角见 [README.md](README.md)，功能完成状态与待验证假设见 [进度.md](进度.md)。
-> 代码事实核对基线：`源码/app.py:40 APP_VERSION = "1.4.8"`（用户提示的 `v1.4.6` 与 v1.4.7 均已过时；README 更新日志亦至 v1.4.8）。
+> 代码事实核对基线：`源码/app.py:41 APP_VERSION = "1.8.0"`（v1.7.4 已过时；README 更新日志亦至 v1.8.0）。
 > 正文 §1–§9 为当前事实（权威）；文末「附录」保留原《PROJECT.md · 程序实现方式》全文，章节编号沿用原版。
 > 附录与正文冲突时以正文与代码为准。未实测项标「未验证 / 待确认」，不写通过。
 
@@ -31,7 +31,7 @@ app.py ──> theme.py / backdrop.py / widgets.py（玻璃风格 UI 层，3 皮
 core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 ```
 
-`app.py` 有 2 个 `QThread` worker：`ProcessWorker` `:272`（单文件/文本粘贴）与 `BatchWorker` `:300`（内部再驱动 `BatchProcessor` 线程池），均通过 `Signal` 回主线程；`MainWindow` `:455` 持有 5 个页面（处理中心、规则配置、批量处理、报告中心、设置）。
+`app.py` 有 2 个 `QThread` worker：`ProcessWorker`（单文件/文本粘贴/文件夹批量共用入口）与 `BatchWorker`（内部再驱动 `BatchProcessor` 线程池），均通过 `Signal` 回主线程；`MainWindow` 持有 4 个页面（处理中心、规则配置、报告中心、设置）。v1.5.0 起批量处理并入处理中心（输入模式三选一：文件处理 / 文件夹批量 / 文本粘贴）；v1.6.0 起 `BatchProcessor` 支持 `pause()/resume()`（暂停后正在执行的任务完成、其余等待），处理中心提供「暂停批量/继续批量」按钮与「对比预览」对话框（原文/净化文并排、difflib 变更块高亮）。
 
 **核心数据流（`core/pipeline.py:61-259`）**：
 
@@ -63,7 +63,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 
 | 文件 | 层 | 职责 / 关键入口 |
 | --- | --- | --- |
-| `app.py` | 应用 | `APP_VERSION` `:40`、`LOG_KEEP_DAYS` `:42`、`LOG_ROTATE_SIZE` `:43`；`app_root()` `:145`、`prune_old_logs()` `:167`、`load_config()` `:241`、`save_config()` `:262`；`ProcessWorker` `:272`、`BatchWorker` `:300`；`MainWindow` `:455`（`_build_rule_toggles()` `:1079`、`_reset_rules()` `:1131`、`_on_template_changed()` `:1137`、`_collect_options()` `:1628`、`_collect_rule_overrides()` `:1652`、`_build_ruleset()` `:1694`、`_start_process()` `:1704`）；`_make_scanned_pdf_sample()` `:1886`、`run_selftest()` `:1908`、`main()` `:1997` |
+| `app.py` | 应用 | `APP_VERSION` `:41`、`LOG_KEEP_DAYS` `:42`、`LOG_ROTATE_SIZE` `:43`；`app_root()` `:145`、`prune_old_logs()` `:167`、`load_config()` `:241`、`save_config()` `:262`；`ProcessWorker` `:272`、`BatchWorker` `:300`；`MainWindow` `:455`（`_build_rule_toggles()` `:1079`、`_reset_rules()` `:1131`、`_on_template_changed()` `:1137`、`_collect_options()` `:1628`、`_collect_rule_overrides()` `:1652`、`_build_ruleset()` `:1694`、`_start_process()` `:1704`）；`_make_scanned_pdf_sample()` `:1886`、`run_selftest()` `:1908`、`main()` `:1997` |
 | `theme.py` / `backdrop.py` / `widgets.py` | UI 层 | 3 皮肤 × 明暗 6 套调色板（`PRESET_ORDER` `:152`）、全局 QSS 与 WCAG 对比度工具；不透明自绘背景 + Win11 DWM 原生圆角；`GlyphIcon` / `IconButton` / `ArrowSpinBox` / `HelpIcon` / `Toast` / `ScoreRing` 等自绘控件 |
 | `core/models.py` | 数据 | `BlockKind` / `TextBlock` / `Chapter` / `Volume` / `Metadata` / `Hit` / `Issue` / `QualityReport` / `ProcessingReport` / `Document`；`fingerprint()` `:228` 去空白后 SHA-256 |
 | `core/encoding.py` | 编码 | `detect_bom()` `:24`、`_score()` `:39`、`detect_encoding()` `:53`（假 BOM 校验 H-02）、`iter_decoded_chunks()` `:164`（TXT 增量解码 + 伪 BOM 跳过）、`normalize_encoding_name()` `:213` |
@@ -72,7 +72,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 | `core/ocrfix.py` | 修复/语言 | `repair_document()` `:363`（OCR 词组纠错、标点、全半角、断行、繁简、乱码剔除）、`apply_language_rules()` `:460`（大小写/数字/错别字）、`_protected_text()` `:517`、`convert_chinese()` `:198`、`normalize_english_case()` `:314` |
 | `core/structure.py` | 结构 | `cn_to_int()` `:21`、`roman_to_int()` `:48`、`normalize_chapter_title()` `:85`、`split_chapters()` `:146`、`sync_chapters()` `:233`、`generate_toc()` `:253`、`detect_structure_issues()` `:271`、`extract_metadata()` `:347`、`repair_chapter_boundaries()` `:391`（H-08） |
 | `core/formatter.py` | 排版 | `FormatOptions` `:17`、`normalize_punctuation()` `:49`（R-04 省略号先于半角转全角）、`fix_quote_pairing()` `:103`、`format_document()` `:298`、`normalize_scene_separators()` `:348` |
-| `core/rules.py` | 规则 | `RuleSpec` `:16`、`DEFAULT_RULES` `:27`（45 条）、`SCENE_TEMPLATES` `:83`（5 套）、`RuleSet` `:246`、`compile_custom_rules()` `:315` |
+| `core/rules.py` | 规则 | `RuleSpec` `:16`、`DEFAULT_RULES` `:27`（46 条）、`SCENE_TEMPLATES` `:84`（5 套）、`RuleSet` `:247`、`compile_custom_rules()` `:316` |
 | `core/quality.py` | 质检 | `deduplicate()` `:26`（`mark_only` 干跑支持 H-05、相似章节合并）、`assess_quality()` `:95`、`add_structure_issues()` `:162`、`compute_fingerprint()` `:169` |
 | `core/exporters.py` | 输出 | `SUPPORTED_OUTPUT` `:17`（txt/epub/html/md/json）、`render_clean_text()` `:22`、`export_epub()` `:122`、`export_json()` `:168`、`render_diff()` `:198`、`export_document()` `:209` |
 | `core/ocr_engine.py` | OCR | `_get_pymupdf()`（优先 `pymupdf`，兼容 `fitz`）、`get_engine()`（RapidOCR 单例惰性加载）、`is_available()`、`ocr_image()`、`ocr_pdf_page(page, pdf_path, page_index)`（用 PyMuPDF 打开源 PDF 渲染对应页）、`pdf_render_available()`、`ocr_pdf_path()` |
@@ -97,7 +97,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 11. **省略号归一顺序**：`normalize_punctuation()` `:49` 必须先归一 `...`/`。。`/`。。。` 为 `……`，再做「中文间半角标点转全角」，否则残留 `。..`（R-04）。
 12. **干跑不修改正文**：`dry_run=True` 时 cleaner / ocrfix / formatter / quality 全部传 `mark_only`，`quality.deduplicate()` 只统计与标记不移除 `doc.blocks`；只写处理报告 JSON（H-05，`pipeline.py:235-242`、`quality.py:26`）。
 13. **章节块同步**：排版与去重之后必须调用 `structure.sync_chapters(doc)`，否则 EPUB/HTML 与章节统计使用过期正文（`pipeline.py:205,215`）。
-14. **批量输出隔离**：`app.py:327-330` 以 `ROOT/输出` 为基、按 `task.rel_path` 镜像子目录，`basename` 只传纯文件名；绝不回落到源文件目录、绝不把 `rel_dir` 重复拼入 `basename`（H-15/H-23）。
+14. **批量输出隔离**：`app.py` BatchWorker 以 `ROOT/输出` 为基、按 `task.rel_path` 镜像子目录，`basename` 只传纯文件名；默认绝不回落到源文件目录。**v1.5.0 例外**：用户显式开启「直接覆盖原文件」(`overwrite_original`) 时，`pipeline` 将输出目录改为源文件所在目录并按需覆盖；开启「保留转换前原件」(`keep_original`) 时在输出目录 `原件备份\` 复制原件。**v1.6.0**：模板 (`filename_template`) 优先于文件名/标题命名；含 `{章节}` 时按章拆分输出，报告等整书产物写入「全本」名下。
 15. **断点状态原子与失效**：`BatchState.save()` `:35` 写 `.tmp` 后 `os.replace`；`version != STATE_VERSION(1)` 或损坏即清空；仅 `done` 且 `mtime/size` 未变化才跳过；切换 `source_dir` 丢弃旧状态（`batch.py:35-54,99-102,125-134`）。
 16. **单任务异常兜底**：`BatchProcessor.run()` `:163` 对 `fut.result()` 用 `except BaseException`，单个任务极端异常记 failed 后继续整批（H-06）。
 17. **日志生命周期**：`LOG_KEEP_DAYS=7`、`LOG_ROTATE_SIZE=1MB`；`prune_old_logs()` `:167` 在 `main()` 与 `--selftest` 前执行，`BatchProcessor._log()` `:109` 追加前也检查体积并轮转 `.old`（仅一份旧档）。
@@ -129,7 +129,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 | `config/batch.log` / `batch.log.old` | `core/batch.py:109 _log()` + `app.py:167 prune_old_logs()` | 追加写；≥1MB 轮转为 `batch.log.old`（只留一份旧档）；mtime 超 7 天删除 |
 | `config/selftest.log` | `app.py:1908 run_selftest()` | 每次 `--selftest` 覆盖写；文件名可由环境变量 `TP_SELFTEST_NAME` 覆盖；纳入 7 天清理 |
 | `config/config.json.corrupt` | 仅 `load_config()` 生成 | 人工恢复用，不自动生成新配置 |
-| `输出\` | `core/exporters.py:209 export_document()` | 命名 `<basename>.净化版.<fmt>` / `.原始版.txt` / `.差异版.txt` / `.处理报告.json` / `.ads.txt` 等；GUI 与批量写 `ROOT/输出\`；直接调 core API 未传 `output_dir` 时回落源文件所在目录 `净化输出\` |
+| `输出\` | `core/exporters.py export_document()` | 默认命名 `<basename>.净化版.<fmt>` / `.原始版.txt` / `.差异版.txt` / `.处理报告.json` / `.ads.txt` 等；v1.5.0 可按设置去掉后缀（`add_suffix=False`）、覆盖源文件（`overwrite=True`）并在 `原件备份\` 保留原件（`keep_original=True`） |
 
 ## 7. 怎么扩展
 
@@ -182,7 +182,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 ┌─────────────────────────────────────────────────────────────┐
 │  app.py（PySide6 主窗口）                                     │
 │  ├─ 处理中心   单文件/文本粘贴 → ProcessWorker（QThread）      │
-│  ├─ 规则配置   45 条开关 + 白名单/黑名单/自定义正则            │
+│  ├─ 规则配置   46 条开关 + 白名单/黑名单/自定义正则            │
 │  ├─ 批量处理   BatchWorker（QThread）→ BatchProcessor(线程池)  │
 │  ├─ 报告中心   质量评分/命中/问题                             │
 │  └─ 设置       三套皮肤/明暗/模糊/OCR 检测                     │
@@ -235,7 +235,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 | `ocrfix.py` | OCR/乱码修复 | 词组级误识修复（OCR 词组表 + 错别字表）、对话保护、标点/空格修复、全半角、乱码率与严重乱码剔除、OpenCC 繁简转换（占位符保护专名）、断行合并、大小写/数字规范化 |
 | `structure.py` | 章节结构 | 中文/罗马数字转换、分章、标题标准化、缺章/重复/字数异常检测、防盗章标记、sync_chapters 同步章节块与字数 |
 | `formatter.py` | 排版标点 | 换行/空行/空格/零宽字符、中文标点统一、引号配对、省略号/破折号、长段拆分/碎段合并、特殊排版识别 |
-| `rules.py` | 规则引擎 | 45 条 RuleSpec、5 套 SCENE_TEMPLATES、RuleSet 管理开关/白名单/黑名单/自定义正则 |
+| `rules.py` | 规则引擎 | 46 条 RuleSpec、5 套 SCENE_TEMPLATES、RuleSet 管理开关/白名单/黑名单/自定义正则 |
 | `quality.py` | 质量评估 | 段落/章节去重（实际移除重复正文）、SequenceMatcher 相似章节合并、重复率/广告密度/乱码率、综合评分、盗版源特征 |
 | `exporters.py` | 输出 | 5 种格式渲染、EPUB 生成、unified_diff 差异版、报告 JSON、提取内容单独导出、嵌套目录创建 |
 | `ocr_engine.py` | OCR | RapidOCR 单例惰性加载、双栏阅读顺序、PIL/PDF 图片识别 |

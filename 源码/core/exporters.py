@@ -9,6 +9,7 @@ import html
 import json
 import os
 import re
+import shutil
 from typing import Dict, List, Optional
 
 from .models import BlockKind, Document, Metadata, now_iso
@@ -214,19 +215,46 @@ def export_document(doc: Document, out_dir: str, basename: str,
                     save_report: bool = True,
                     save_extracted: bool = True,
                     with_toc: bool = False,
-                    reading_layout: bool = False) -> Dict[str, str]:
-    """导出全部产物，返回 {类型: 路径}。"""
+                    reading_layout: bool = False,
+                    overwrite: bool = False,
+                    add_suffix: bool = True,
+                    suffix: str = ".净化版",
+                    source_path: str = "",
+                    keep_original: bool = False) -> Dict[str, str]:
+    """导出全部产物，返回 {类型: 路径}。
+
+    overwrite=True 时输出到源文件所在目录；若输出扩展名与源文件相同且未加后缀，
+    将直接覆盖源文件（keep_original=True 会先备份原件）。
+    keep_original=True 时会把转换前的源文件复制到「原件备份」子目录。
+    """
     formats = formats or []
     outputs: Dict[str, str] = {}
+    if overwrite and source_path:
+        out_dir = os.path.dirname(os.path.abspath(source_path))
     # basename 可能包含相对子目录（批量处理保留目录结构），逐文件建父目录
     base = os.path.join(out_dir, basename)
+    main_stem = base + (suffix if add_suffix else "")
 
-    def _p(suffix: str) -> str:
-        path = base + suffix
+    def _ensure(path: str) -> str:
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
         return path
+
+    def _p(suffix_: str) -> str:
+        return _ensure(base + suffix_)
+
+    def _main(fmt: str) -> str:
+        return _ensure(main_stem + f".{fmt}")
+
+    # 保留转换前的原件（复制到输出目录的「原件备份」子目录）
+    if keep_original and source_path and os.path.exists(source_path):
+        backup_dir = os.path.join(out_dir, "原件备份")
+        backup_path = os.path.join(backup_dir, os.path.basename(source_path))
+        if os.path.abspath(backup_path) != os.path.abspath(source_path):
+            os.makedirs(backup_dir, exist_ok=True)
+            shutil.copy2(source_path, backup_path)
+            outputs["source_backup"] = backup_path
 
     clean_text = render_clean_text(doc, with_toc, reading_layout)
 
@@ -234,7 +262,7 @@ def export_document(doc: Document, out_dir: str, basename: str,
         fmt = fmt.lower()
         if fmt not in SUPPORTED_OUTPUT:
             continue
-        path = _p(f".净化版.{fmt}")
+        path = _main(fmt)
         if fmt == "txt":
             with open(path, "w", encoding="utf-8", newline="\n") as f:
                 f.write(clean_text)
