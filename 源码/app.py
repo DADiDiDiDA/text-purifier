@@ -38,7 +38,7 @@ from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl, StatTile, 
                      ScoreRing, HelpIcon, GlyphIcon, IconButton, ArrowSpinBox,
                      ChoiceButton, MetricCell)
 
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.8.1"
 
 LOG_KEEP_DAYS = 7       # 日志保留天数：启动时清理更早的日志
 LOG_ROTATE_SIZE = 1 << 20  # batch.log 超过 1MB 时轮转为 batch.log.old
@@ -106,7 +106,7 @@ RULE_HELP = {
 
 
 def resource_path(rel: str) -> str:
-    """兼容 PyInstaller 单文件模式的资源路径。"""
+    """资源路径（兼容 PyInstaller 单文件 / onedir 目录模式：_MEIPASS 即 _internal）。"""
     if hasattr(sys, "_MEIPASS"):
         return os.path.join(sys._MEIPASS, rel)
     return os.path.abspath(rel)

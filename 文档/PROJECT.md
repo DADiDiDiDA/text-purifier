@@ -2,7 +2,7 @@
 
 > 面向接手本项目的 AI / 新维护者。目标：5 分钟内建立系统模型、知道哪些约束不能破、改完怎么验证。
 > 用户视角见 [README.md](README.md)，功能完成状态与待验证假设见 [进度.md](进度.md)。
-> 代码事实核对基线：`源码/app.py:41 APP_VERSION = "1.8.0"`（v1.7.4 已过时；README 更新日志亦至 v1.8.0）。
+> 代码事实核对基线：`源码/app.py:41 APP_VERSION = "1.8.1"`（README 更新日志亦至 v1.8.1）。
 > 正文 §1–§9 为当前事实（权威）；文末「附录」保留原《PROJECT.md · 程序实现方式》全文，章节编号沿用原版。
 > 附录与正文冲突时以正文与代码为准。未实测项标「未验证 / 待确认」，不写通过。
 
@@ -57,7 +57,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 
 **规则生效链**：`SCENE_TEMPLATES[template].rules` → `rule_overrides`（仅存与模板默认不同的开关）→ `RuleSet._build()` `:261` → `enabled_ids()`；UI 侧 `_build_ruleset()` `:1694` 还会逐项套用当前开关控件状态（含尚未保存进 overrides 的状态）。
 
-**可写根目录 `ROOT`**：`app_root()` `:145` 优先 exe 所在目录（源码运行时为 `源码/`），写 `.write_test` 失败则回退 `%APPDATA%\TextPurifier`；`CONFIG_PATH`、`OUTPUT_DIR` 在 `:201-202` 拼到 `ROOT` 下。
+**可写根目录 `ROOT`**：`app_root()` `:145` 优先 exe 所在目录（源码运行时为 `源码/`；onedir 下即 `文本净化器.exe` 所在目录，不是 `_internal\`），写 `.write_test` 失败则回退 `%APPDATA%\TextPurifier`；`CONFIG_PATH`、`OUTPUT_DIR` 在 `:201-202` 拼到 `ROOT` 下。
 
 ## 3. 模块职责表
 
@@ -78,7 +78,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 | `core/ocr_engine.py` | OCR | `_get_pymupdf()`（优先 `pymupdf`，兼容 `fitz`）、`get_engine()`（RapidOCR 单例惰性加载）、`is_available()`、`ocr_image()`、`ocr_pdf_page(page, pdf_path, page_index)`（用 PyMuPDF 打开源 PDF 渲染对应页）、`pdf_render_available()`、`ocr_pdf_path()` |
 | `core/batch.py` | 批量 | `STATE_VERSION` `:15`、`BatchState.save/load()` `:35,43`、`scan_folder()` `:57`、`BatchProcessor` `:84`（`_log()` `:109`、`_unchanged_done()` `:125`、`run()` `:136`） |
 | `core/pipeline.py` | 编排 | `DEFAULT_PIPELINE_OPTIONS` `:23`、`Pipeline` `:43`、`process_file()` `:61`、`process_text()` `:261`、`process_file()` 便捷函数 `:285` |
-| `TextPurifier.spec` / `requirements.txt` | 构建 | onefile `console=False`、UPX（排除 `onnxruntime*.dll`）、`collect_all("rapidocr_onnxruntime"/"onnxruntime"/"fitz"/"pymupdf")` 收集模型、DLL 与 PDF 渲染组件；依赖基线 Python 3.13 |
+| `TextPurifier.spec` / `requirements.txt` | 构建 | onedir 目录分发（v1.8.1 起）：`EXE(exclude_binaries=True)` + `COLLECT(contents_directory="_internal")`，`console=False`、不启用 UPX；`collect_all("rapidocr_onnxruntime"/"onnxruntime"/"fitz"/"pymupdf")` 收集模型、DLL 与 PDF 渲染组件；依赖基线 Python 3.13 |
 
 ## 4. 关键不变量（改代码前必须看）
 
@@ -103,13 +103,14 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 17. **日志生命周期**：`LOG_KEEP_DAYS=7`、`LOG_ROTATE_SIZE=1MB`；`prune_old_logs()` `:167` 在 `main()` 与 `--selftest` 前执行，`BatchProcessor._log()` `:109` 追加前也检查体积并轮转 `.old`（仅一份旧档）。
 18. **I12 · 规则开关持久化语义（v1.4.8 / H-20 确认）**：`_collect_rule_overrides()` 只保存与模板默认不同的开关；**`_on_template_changed()` 切换模板不覆盖用户手动开关，`rule_overrides` 原样保留**；仅「恢复模板默认」按钮（`_reset_rules`）清空 overrides；`_build_ruleset()` 另套用当前开关控件状态。
 19. **扫描 PDF 渲染链（v1.4.8 / P1）**：`parse_pdf()` 用 `pypdf` 逐页读取，须把 `(page, path, pi)` 传给 `ocr_func`；`ocr_pdf_page()` 用 PyMuPDF 打开源 PDF 渲染对应页（pypdf.PageObject 无 `get_pixmap`），并兼容单参数自定义 `ocr_func`；`requirements.txt` 与 `TextPurifier.spec` 必须同时声明/收集 `pymupdf`/`fitz`（v1.4.7 及更早因缺此依赖且调用错误，扫描 PDF OCR 静默返回空）。
-20. **打包依赖收集**：`TextPurifier.spec` 必须 `collect_all` RapidOCR/ONNXRuntime 模型与 DLL、PyMuPDF 渲染组件，且 `onnxruntime*.dll` 不 UPX 压缩；打包须使用依赖齐全的 Python 3.13 环境（v1.4.3 曾因误用 3.15 导致 OCR 不可用）。
+20. **打包形态与依赖收集（v1.8.1 onedir）**：`TextPurifier.spec` 使用 `EXE(exclude_binaries=True)` + `COLLECT(..., contents_directory="_internal")`，产出 `文本净化器.exe` + `_internal\`（DLL / PYD / 模型 / assets），部署时必须同级整体复制；`app_root()` 取 exe 所在目录（不是 `_internal\`），`resource_path()` 走 `sys._MEIPASS`（onedir 下指向 `_internal\`）；必须 `collect_all` RapidOCR/ONNXRuntime 模型与 DLL、PyMuPDF 渲染组件；不启用 UPX（避免加载 DLL 时二次解压）；打包须使用依赖齐全的 Python 3.13 环境（v1.4.3 曾因误用 3.15 导致 OCR 不可用）。
 
 ## 5. 常见坑
 
 | 现象 | 原因 | 怎么避免 |
 | --- | --- | --- |
 | 打包后 exe 的 `[OCR引擎]` 失败 | 误用未安装 RapidOCR/ONNXRuntime 的 Python 环境（v1.4.3 曾绑定 3.15） | 用 3.13 环境 `python -m PyInstaller TextPurifier.spec`，打包后跑 `--selftest` 核对 `[OCR引擎] OK` |
+| 只复制了 `文本净化器.exe`，双击报缺少 DLL / 初始化失败 | onedir 模式下 exe 依赖同级 `_internal\` | 部署与迁移必须把 `文本净化器.exe` 与 `_internal\` 一起复制（v1.8.1 起；旧 onefile 不受此限） |
 | 扫描 PDF 无 OCR 文本，但 `[OCR引擎]` OK（v1.4.7 及更早） | `ocr_engine.ocr_pdf_page()` 依赖 PyMuPDF 渲染页面，旧版 requirements/spec 未声明收集；且 `parse_pdf()` 传的是 pypdf 页面，无 `get_pixmap()`，异常被静默吞掉 | v1.4.8 已补齐依赖、收集与渲染链；跑 `--selftest` 核对 `[扫描PDF OCR] OK` |
 | UTF-8 正文开头乱码、标题分章丢失 | 假 BOM（H-02）或真 UTF-16 BOM 的 `\ufeff` 残留（H-21） | 保持 `encoding.py` 整本解码与流式解码两条路径同步 |
 | 单页/短页 PDF 正文静默消失 | 首尾窗口重叠导致同一行重复计数达到跨页阈值（H-16） | 保持窗口 set 去重与单页阈值 `total+1` |
@@ -154,13 +155,14 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
    python app.py
    python -m PyInstaller TextPurifier.spec --noconfirm --clean
    ```
-   产出 `dist\文本净化器.exe`；覆盖根目录旧版时先将旧版移入回收站，再复制到 `D:\玩机工具\文本净化\` 并跑 `--selftest`。exe 与 `config\`、`输出\` 同级；便携回退 `%APPDATA%\TextPurifier`。源码 `.gitignore` 忽略 `_test/`、 `_smoke_test.py` 等测试脚本，交付前清理测试脚本与临时文件。
+   产出 `dist\文本净化器\`（`文本净化器.exe` + `_internal\`）；覆盖根目录旧版时先将旧版 exe（含旧 `_internal\`，如有）移入回收站，再把新产物中的 `文本净化器.exe` 与 `_internal\` 一起复制到 `D:\玩机工具\文本净化\` 并跑 `--selftest`。`文本净化器.exe`、`_internal\` 与 `config\`、`输出\` 同级；便携回退 `%APPDATA%\TextPurifier`。源码 `.gitignore` 忽略 `_test/`、 `_smoke_test.py` 等测试脚本，交付前清理测试脚本与临时文件。
 
 ## 9. 已知边界与未验证项
 
 - **扫描 PDF OCR（v1.4.8 已闭环）**：v1.4.7 及更早因缺 PyMuPDF 依赖与渲染链调用错误实际不可用；v1.4.8 已补齐 `pymupdf>=1.26`、`collect_all("fitz"/"pymupdf")`、pypdf→PyMuPDF 渲染链与 `--selftest` 的 `[扫描PDF OCR]` 端到端检查，回归实测通过。
 - **[进度.md](进度.md)「待验证 Backlog」**：H-10、H-13、H-18、H-11、H-12、H-17 等假设未实测；H-03/H-07/H-09 于 v1.4.7 实测通过（E 级），H-01 未复现永久关闭，H-04 确认为设计语义；H-20 于 v1.4.8 按 I12「保留用户 override」闭环。
 - **预留未实现**：自定义清洗器动态加载插件、超时控制。
+- **onedir 分发（v1.8.1）**：`文本净化器.exe` 必须与同级 `_internal\` 一起部署/移动，单独拷走 exe 不能运行；已在本机部署目录实机自检通过，未做代码签名与多版本 Windows 矩阵实测。
 - **未实测场景**：长稳与超大书库并发压力、真实损坏 `config.json` 后新写入覆盖默认值（H-18）、输出目录与源目录重叠时的行为。
 - **内存边界**：仅 TXT 为真流式（增量解码）；DOCX/EPUB 由 `python-docx`/`ebooklib` 整本载入容器，PDF 逐页提取，超大文件内存仍随文件增长。
 - **预期保守行为**：广告段判定在剩余正文 ≥4 字时不整段删，可能保留少量纯广告句（如「支持他的作品吧，订阅支持。」），属设计取舍，非缺陷。

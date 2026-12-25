@@ -1,10 +1,14 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 单文件打包配置（文本净化器）。
+"""PyInstaller 目录分发（onedir / standalone）打包配置（文本净化器）。
 
 关键点：
     * RapidOCR 的 ONNX 模型与 onnxruntime DLL 必须随包收集（collect_all）。
-    * PySide6 插件、ebooklib 模板、opencc 词表一并收集。
-    * 单文件 exe，无控制台，UPX 压缩。
+    * PySide6 插件、ebooklib 模板、opencc 词表、PyMuPDF 渲染组件一并收集。
+    * v1.8.1 起由 onefile 改为 onedir：产出 dist\\文本净化器\\文本净化器.exe +
+      _internal\\（DLL / PYD / 模型 / assets）。启动时不再把压缩包解压到
+      %TEMP%\\_MEIxxxx，消除每次启动的解压开销；部署时 exe 与 _internal\\
+      必须保持同级（见 README「从源码运行 / 重新打包」）。
+    * 不启用 UPX：避免加载 DLL 时二次解压，与「去掉启动解压开销」目标一致。
 """
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
 
@@ -70,19 +74,18 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
+# --- onedir：exe 只含引导器与 PYZ，其余依赖交给 COLLECT 输出到 _internal\ ---
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.datas,
     [],
+    exclude_binaries=True,
     name="文本净化器",
     icon=["assets/icon.ico"],
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
-    upx=True,
-    upx_exclude=["onnxruntime.dll", "onnxruntime_providers_shared.dll"],
+    upx=False,
     runtime_tmpdir=None,
     console=False,
     disable_windowed_traceback=False,
@@ -90,4 +93,14 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    contents_directory="_internal",
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.datas,
+    strip=False,
+    upx=False,
+    name="文本净化器",
 )

@@ -5,15 +5,16 @@
 | 项目 | 说明 |
 | --- | --- |
 | 平台 | Windows 10 / 11 |
-| 技术栈 | Python 3.13 · PySide6 · PyInstaller（单文件 exe，便携免安装） · RapidOCR(ONNXRuntime) · PyMuPDF（扫描 PDF 渲染） |
-| 版本 | v1.8.0 |
-| 形态 | 单个 exe + 源码目录；全部处理本地离线完成 |
+| 技术栈 | Python 3.13 · PySide6 · PyInstaller（onedir 目录分发，免安装） · RapidOCR(ONNXRuntime) · PyMuPDF（扫描 PDF 渲染） |
+| 版本 | v1.8.1 |
+| 形态 | `文本净化器.exe` + `_internal\` 依赖目录 + 源码目录；全部处理本地离线完成 |
 
 ## 目录结构
 
 ```
 D:\玩机工具\文本净化\
 ├── 文本净化器.exe        ← 成品，双击运行
+├── _internal\            ← onedir 运行库（DLL / PYD / OCR 模型 / assets；须与 exe 同级）
 ├── config\               ← 配置、断点状态、批量日志
 │   ├── config.json
 │   ├── batch_state.json  （批量处理后生成）
@@ -99,7 +100,7 @@ python app.py
 python -m PyInstaller TextPurifier.spec --noconfirm --clean
 ```
 
-打包产出 `dist\文本净化器.exe`，复制到 `D:\玩机工具\文本净化\` 覆盖旧版即可。
+打包产出 `dist\文本净化器\` 目录：`文本净化器.exe` + `_internal\`（DLL / PYD / OCR 模型 / `assets\`）。部署到 `D:\玩机工具\文本净化\` 时，先把旧版 exe（若根目录已有旧 `_internal\` 也一并）移入回收站，再把新目录中的 `文本净化器.exe` 与 `_internal\` 一起复制到根目录；两者缺一不可。`config\`、`输出\` 与 exe 同级，部署新版不会覆盖已有设置。
 
 ## 文档
 
@@ -110,12 +111,19 @@ python -m PyInstaller TextPurifier.spec --noconfirm --clean
 
 - **不做什么**：本地离线处理，不联网、不上传文本、不修改源书库文件；默认不做激进文风/语法改写；动态清洗器插件与超时控制为预留未实现。
 - **不能破的约束**：`core/` 纯 Python 不依赖 Qt；规则 id 须在 `cleaner.build_rules()` 与 `rules.DEFAULT_RULES` 双处同名注册；白名单命中即**整段**跳过清洗与改写；广告段判定「宁可漏清、不误删正文」（剩余正文 ≥4 字不整段删）；`dry_run` 全程 `mark_only` 只写报告；排版/去重后必须 `structure.sync_chapters()`；批量产物统一写 `ROOT/输出\` 并镜像子目录，绝不污染源书库；**I12：切换场景模板不覆盖用户手动开关（`rule_overrides` 保留），仅「恢复模板默认」按钮清空**。完整清单与代码位置见 [PROJECT.md](PROJECT.md) §4。
-- **改完怎么验证**：先跑 `文本净化器.exe --selftest` 核对 `[核心处理]` / `[功能回归]` / `[OCR引擎]`；核心步骤改动补不变量回归（v1.4.7 基线 32/32），UI 改动补 3 皮肤 × 2 明暗 × 5 页离屏冒烟；重新打包用依赖齐全的 Python 3.13 执行 `python -m PyInstaller TextPurifier.spec --noconfirm --clean`，旧 exe 移回收站后覆盖并再次自检。
+- **改完怎么验证**：先跑 `文本净化器.exe --selftest` 核对 `[核心处理]` / `[功能回归]` / `[OCR引擎]` / `[扫描PDF OCR]`；核心步骤改动补不变量回归（v1.4.7 基线 32/32），UI 改动补 3 皮肤 × 2 明暗 × 5 页离屏冒烟；重新打包用依赖齐全的 Python 3.13 执行 `python -m PyInstaller TextPurifier.spec --noconfirm --clean`，旧 exe（及旧 `_internal\`）移回收站后复制新 `文本净化器.exe` + `_internal\` 并再次自检。
 - **术语约定**：「规则」= `rules.DEFAULT_RULES` 中的 46 条 `RuleSpec` 开关；「模板」= `SCENE_TEMPLATES` 中的 5 套场景默认开关；「白名单」= 整段保护词条；「干跑」= `dry_run` 只输出处理报告；「ROOT」= 可写应用根目录（exe 所在目录，不可写回退 `%APPDATA%\TextPurifier`）。
-- **已知边界**：DOCX/EPUB 非真流式；扫描 PDF OCR 需 PyMuPDF 渲染，v1.4.8 已补齐依赖、打包收集与 `--selftest` 的 `[扫描PDF OCR]` 端到端检查（此前 v1.4.7 及更早版本不可用）。详见 [PROJECT.md](PROJECT.md) §9 与 [进度.md](进度.md) 待验证 Backlog。
+- **已知边界**：DOCX/EPUB 非真流式；扫描 PDF OCR 需 PyMuPDF 渲染，v1.4.8 已补齐依赖、打包收集与 `--selftest` 的 `[扫描PDF OCR]` 端到端检查（此前 v1.4.7 及更早版本不可用）；v1.8.1 起分发形态为 onedir 目录（`文本净化器.exe` 依赖同级 `_internal\`，单独拷走 exe 无法运行）。详见 [PROJECT.md](PROJECT.md) §9 与 [进度.md](进度.md) 待验证 Backlog。
 - **文档与代码不一致时**：以当前代码为准修订文档并单列清单供维护者复核，不顺手改代码或版本号。
 
 ## 更新日志
+
+### v1.8.1（2026-12-25）— 打包改为 onedir 目录分发
+
+- **去掉启动解压开销**：PyInstaller 由 onefile 改为 onedir，产物为 `文本净化器.exe`（10,762,932 字节）+ `_internal\`（约 456 MB，1017 个文件：DLL / PYD / OCR 模型 / `assets\`）；启动时不再把约 209 MiB 单文件解压到 `%TEMP%\_MEIxxxx`。`app_root()` 仍取 exe 所在目录，`config\`、`输出\` 位置不变，已有配置直接沿用。
+- **构建配置**：`TextPurifier.spec` 改为 `EXE(exclude_binaries=True)` + `COLLECT(..., contents_directory="_internal")`，关闭 UPX（避免加载 DLL 时二次解压）。
+- **验证**：构建产物与覆盖部署后 `--selftest` 四项全 OK（核心处理/功能回归/OCR 引擎/扫描 PDF OCR）；本机 `--selftest` 耗时 onefile 11.28s → onedir 3.47–3.69s（含 OCR 与扫描 PDF 识别，非纯启动基准）。
+- **部署注意**：`文本净化器.exe` 与 `_internal\` 必须同级共存，不能只拷 exe。
 
 ### v1.8.0（2026-12-25）— 章节规范化与噪声修复（6 项实测缺陷）
 - **重复编号去重**：`normalize_chapter_title` 循环剥除多层编号前缀（最多 4 层），并与本章同号的前缀一并去除；「第二章 第2章 xxx」「第3章 第03章 标题」统一收敛为「第2章 xxx」「第3章 标题」，不再出现「第二章 第2章 xxx」叠加。
