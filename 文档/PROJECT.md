@@ -2,7 +2,7 @@
 
 > 面向接手本项目的 AI / 新维护者。目标：5 分钟内建立系统模型、知道哪些约束不能破、改完怎么验证。
 > 用户视角见 [README.md](README.md)，功能完成状态与待验证假设见 [进度.md](进度.md)。
-> 代码事实核对基线：`源码/app.py:39 APP_VERSION = "1.8.7"`（README 更新日志亦至 v1.8.7）。
+> 代码事实核对基线：`源码/app.py:41 APP_VERSION = "1.8.8"`（README 更新日志亦至 v1.8.8）。
 > 正文 §1–§9 为当前事实（权威）；文末「附录」保留原《PROJECT.md · 程序实现方式》全文，章节编号沿用原版。
 > 附录与正文冲突时以正文与代码为准。未实测项标「未验证 / 待确认」，不写通过。
 
@@ -64,6 +64,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 | 文件 | 层 | 职责 / 关键入口 |
 | --- | --- | --- |
 | `app.py` | 应用 | `APP_VERSION` `:41`、`LOG_KEEP_DAYS` `:42`、`LOG_ROTATE_SIZE` `:43`；`app_root()` `:145`、`prune_old_logs()` `:167`、`load_config()` `:241`、`save_config()` `:262`；`ProcessWorker` `:272`、`BatchWorker` `:300`；`MainWindow` `:455`（`_build_rule_toggles()` `:1079`、`_reset_rules()` `:1131`、`_on_template_changed()` `:1137`、`_collect_options()` `:1628`、`_collect_rule_overrides()` `:1652`、`_build_ruleset()` `:1694`、`_start_process()` `:1704`）；`_make_scanned_pdf_sample()` `:1886`、`run_selftest()` `:1908`、`main()` `:1997` |
+| `diag.py` | 诊断 | 统一日志目录（`ROOT/config`）、崩溃钩子写 `crash.log`、`collect()` 打脱敏诊断包（最近 7 天日志 + 配置摘要）；不依赖 Qt |
 | `theme.py` / `backdrop.py` / `widgets.py` | UI 层 | 3 皮肤 × 明暗 6 套调色板（`PRESET_ORDER` `:152`）、全局 QSS 与 WCAG 对比度工具；不透明自绘背景 + Win11 DWM 原生圆角；`GlyphIcon` / `IconButton` / `ArrowSpinBox` / `HelpIcon` / `Toast` / `ScoreRing` 等自绘控件 |
 | `core/models.py` | 数据 | `BlockKind` / `TextBlock` / `Chapter` / `Volume` / `Metadata` / `Hit` / `Issue` / `QualityReport` / `ProcessingReport` / `Document`；`fingerprint()` `:228` 去空白后 SHA-256 |
 | `core/encoding.py` | 编码 | `detect_bom()` `:24`、`_score()` `:39`、`detect_encoding()` `:53`（假 BOM 校验 H-02）、`iter_decoded_chunks()` `:164`（TXT 增量解码 + 伪 BOM 跳过）、`normalize_encoding_name()` `:213` |
@@ -148,6 +149,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 
 ## 8. 怎么验证
 
+0. **一键冒烟**：仓库根 `py -3.15 verify_smoke.py`（ruff F/B/E9 + 文档一致性 + 编码 / 净化 / 统计 / 诊断包纯逻辑，约 1 秒；`--no-lint` / `--no-docs` 可跳过对应项）。
 1. **内置自检（打包后必跑）**：`文本净化器.exe --selftest`（或 `python app.py --selftest`）。核对 `[核心处理]`、`[功能回归]`、`[OCR引擎]`、`[扫描PDF OCR]` 与 `=== 结果: 通过 ===`，退出码 0；结果写 `config/selftest.log`（`app.py:run_selftest()`）。`[扫描PDF OCR]` 会生成真实无文本层扫描 PDF 并走完整流水线识别。
 2. **核心回归口径**（见 [进度.md](进度.md)）：v1.4.8 专项回归 20/20（扫描 PDF OCR 各场景 + v1.4.7 关键不变量 + H-20/I12 三态与 6 主题 × 5 页离屏冒烟）；v1.4.7 全量回归 32/32（13 条不变量 + v1.4.6 五项修复 + v1.4.7 七项修复）；v1.1.0 基线核心回归 28 项、批量与格式测试 16 项。修改核心步骤后须覆盖对应不变量回归。
 3. **UI 离屏回归口径**：3 皮肤 × 2 明暗 × 5 页面构建与渲染、主题实时切换、窗口缩放、规则三列无溢出、图标与文字对比度 WCAG 审计（v1.4.0–v1.4.5 实测记录）。

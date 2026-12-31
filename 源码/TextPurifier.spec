@@ -49,6 +49,7 @@ hiddenimports += [
 
 # --- 应用自身模块 ---
 hiddenimports += [
+    "diag",
     "core", "core.models", "core.encoding", "core.parsers", "core.structure",
     "core.cleaner", "core.ocrfix", "core.formatter", "core.rules",
     "core.quality", "core.exporters", "core.ocr_engine", "core.batch", "core.pipeline",

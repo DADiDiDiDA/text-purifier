@@ -25,8 +25,10 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDoubleSpinBox,
                                QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
                                QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
+import diag
 import core.pipeline as pipeline_mod
-from core.batch import BatchProcessor, BatchState, BatchTask, scan_folder
+from core.batch import (BatchProcessor, BatchState, BatchTask, aggregate_stats,
+                        collect_doc_stats, format_stats_text, scan_folder)
 from core.parsers import SUPPORTED
 from core.rules import SCENE_TEMPLATES, RuleSet
 from theme import (THEME, build_qss, qc, rgba, UI_FONT_FAMILIES)
@@ -36,7 +38,7 @@ from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl,
                      ScoreRing, HelpIcon, GlyphIcon, IconButton, ArrowSpinBox,
                      ChoiceButton, MetricCell)
 
-APP_VERSION = "1.8.7"
+APP_VERSION = "1.8.8"
 
 LOG_KEEP_DAYS = 7       # 日志保留天数：启动时清理更早的日志
 LOG_ROTATE_SIZE = 1 << 20  # batch.log 超过 1MB 时轮转为 batch.log.old
@@ -239,6 +241,8 @@ DEFAULT_CONFIG = {
         "rule_overrides": {},
     },
     "geometry": {"width": 1180, "height": 780, "x": None, "y": None},
+    # v1.8.8：我的处理方案（名称 → 选项子集；切换即套用到设置页）
+    "schemes": {},
 }
 
 
@@ -269,6 +273,39 @@ def save_config(cfg):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
     os.replace(tmp, CONFIG_PATH)
+
+
+def parse_custom_rules_text(text):
+    """解析自定义替换规则文本（每行 ``正则 => 替换``）（v1.8.8）。
+
+    返回 ``(rules, errors)``：rules 为可直接给 pipeline 的规则 dict 列表；
+    errors 为 ``[(行号, 说明), ...]``，非法正则不再静默丢弃而是回报给界面。
+    替换文本里的 ``\\n`` / ``\\t`` 会被还原为换行 / 制表符。
+    """
+    rules, errors = [], []
+    idx = 0
+    for lineno, raw in enumerate(str(text or "").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#") or line.startswith("//"):
+            continue
+        if "=>" in line:
+            pattern, repl = line.split("=>", 1)
+        else:
+            pattern, repl = line, ""
+        pattern = pattern.strip()
+        repl = repl.strip()
+        if not pattern:
+            continue
+        try:
+            re.compile(pattern)
+        except re.error as e:
+            errors.append((lineno, "正则语法错误：%s" % e))
+            continue
+        repl = repl.replace("\\n", "\n").replace("\\t", "\t")
+        idx += 1
+        rules.append({"name": f"custom_{idx}", "pattern": pattern,
+                      "replacement": repl, "enabled": True})
+    return rules, errors
 
 
 # ------------------------------------------------------------------ 工作线程
@@ -358,7 +395,7 @@ class BatchWorker(QThread):
                 p = pipeline_mod.Pipeline(dict(self.options, output_dir=out_dir))
                 p.set_rules(rules)
                 doc = p.process_file(task.path, basename=name)
-                return doc.report.output_path or ""
+                return (doc.report.output_path or "", collect_doc_stats(doc))
 
             bp = BatchProcessor(proc, max_workers=self.max_workers,
                                 state_path=state_path, log_path=log_path,
@@ -372,7 +409,7 @@ class BatchWorker(QThread):
                     f"{time.strftime('%Y-%m-%d %H:%M:%S')} · 源目录: {self.source_dir} ===")
             results = bp.run(tasks, resume=(self.resume and not self.only_failed),
                              progress=lambda d, t, name: self.progress.emit(d, t, name))
-            self.finished_ok.emit({k: (v.status, v.error) for k, v in results.items()})
+            self.finished_ok.emit({k: (v.status, v.error, v.stats) for k, v in results.items()})
         except Exception as e:
             self.failed.emit(f"{e}\n{traceback.format_exc()}")
 
@@ -486,7 +523,7 @@ class WinBtn(QPushButton):
 # ------------------------------------------------------------------ 主窗口
 
 class DiffPreviewDialog(QDialog):
-    """净化前后对比预览：原文/净化文并排，命中处高亮。"""
+    """净化前后对比预览：原文/净化文并排，命中处高亮（v1.8.8 支持逐处跳转）。"""
 
     def __init__(self, doc, parent=None):
         super().__init__(parent)
@@ -521,6 +558,17 @@ class DiffPreviewDialog(QDialog):
         lay.addWidget(split, 1)
 
         row = QHBoxLayout()
+        self.jump_lbl = QLabel("")
+        self.jump_lbl.setObjectName("tp-hint")
+        row.addWidget(self.jump_lbl)
+        self.btn_prev_hit = QPushButton("◀ 上一处")
+        self.btn_prev_hit.setObjectName("soft")
+        self.btn_prev_hit.clicked.connect(lambda: self._jump(-1))
+        row.addWidget(self.btn_prev_hit)
+        self.btn_next_hit = QPushButton("下一处 ▶")
+        self.btn_next_hit.setObjectName("soft")
+        self.btn_next_hit.clicked.connect(lambda: self._jump(1))
+        row.addWidget(self.btn_next_hit)
         row.addStretch(1)
         btn = QPushButton("关闭")
         btn.setObjectName("soft")
@@ -547,12 +595,13 @@ class DiffPreviewDialog(QDialog):
         def _fill(view, texts, mark_changed):
             cursor = view.textCursor()
             first = True
+            positions = []
             for i, t in enumerate(texts):
                 if not first:
                     cursor.insertText("\n\n")
                 first = False
+                start = cursor.position()
                 if i in mark_changed:
-                    start = cursor.position()
                     cursor.insertText(t)
                     c2 = view.textCursor()
                     c2.setPosition(start)
@@ -560,15 +609,58 @@ class DiffPreviewDialog(QDialog):
                     c2.setCharFormat(QTextCharFormat(hl))
                 else:
                     cursor.insertText(t)
+                positions.append((start, view.textCursor().position()))
+            # 光标放回文首（填充过程会把视图光标留在末尾）
+            cur = view.textCursor()
+            cur.setPosition(0)
+            view.setTextCursor(cur)
+            return positions
 
-        _fill(self.left_view, originals, left_changed)
-        _fill(self.right_view, cleaned, right_changed)
+        self._left_pos = _fill(self.left_view, originals, left_changed)
+        self._right_pos = _fill(self.right_view, cleaned, right_changed)
+        # v1.8.8：命中处逐处跳转（顺序 = 净化后块的顺序）
+        self._targets = sorted({h.block_index for h in r.hits
+                                if 0 <= h.block_index < len(cleaned)})
+        if not self._targets:
+            self._targets = sorted(i for i in right_changed if i < len(cleaned))
+        self._target_idx = -1
+        self._sync_jump()
 
         # 两侧滚动同步
         self.left_view.verticalScrollBar().valueChanged.connect(
             self.right_view.verticalScrollBar().setValue)
         self.right_view.verticalScrollBar().valueChanged.connect(
             self.left_view.verticalScrollBar().setValue)
+
+    def _sync_jump(self):
+        n = len(getattr(self, "_targets", []) or [])
+        if hasattr(self, "jump_lbl"):
+            self.jump_lbl.setText(("第 %d / %d 处" % (self._target_idx + 1, n))
+                                  if n else "没有命中处")
+        if hasattr(self, "btn_prev_hit"):
+            self.btn_prev_hit.setEnabled(n > 0)
+            self.btn_next_hit.setEnabled(n > 0)
+
+    def _jump(self, delta: int):
+        """跳到上一处 / 下一处命中（左右视图一起定位）。"""
+        targets = getattr(self, "_targets", None) or []
+        if not targets:
+            return
+        self._target_idx = (self._target_idx + delta) % len(targets)
+        i = targets[self._target_idx]
+        rp = getattr(self, "_right_pos", None) or []
+        lp = getattr(self, "_left_pos", None) or []
+        if i < len(rp):
+            cur = self.right_view.textCursor()
+            cur.setPosition(min(rp[i][0], len(self.right_view.toPlainText())))
+            self.right_view.setTextCursor(cur)
+            self.right_view.ensureCursorVisible()
+        if i < len(lp):
+            cur = self.left_view.textCursor()
+            cur.setPosition(min(lp[i][0], len(self.left_view.toPlainText())))
+            self.left_view.setTextCursor(cur)
+            self.left_view.ensureCursorVisible()
+        self._sync_jump()
 
 
 class MainWindow(QWidget):
@@ -1370,6 +1462,13 @@ class MainWindow(QWidget):
                 cr_lines.append(f"{r.get('pattern', '')} => {r.get('replacement', '')}")
         self.custom_rules_edit.setPlainText("\n".join(cr_lines))
         c2.addWidget(self.custom_rules_edit)
+        # v1.8.8：非法正则行提示（不再静默丢弃）
+        self.custom_rules_err = QLabel("")
+        self.custom_rules_err.setObjectName("tp-hint")
+        self.custom_rules_err.setWordWrap(True)
+        self.custom_rules_err.setVisible(False)
+        c2.addWidget(self.custom_rules_err)
+        self.custom_rules_edit.textChanged.connect(self._refresh_custom_rule_hint)
 
         lay.addWidget(card2)
         self._build_rule_toggles()
@@ -1590,6 +1689,40 @@ class MainWindow(QWidget):
         cl.addLayout(theme_row)
         hl.addWidget(card)
 
+        # 我的方案（v1.8.8）：保存 / 套用 / 删除常用的设置组合
+        card_sch = Card()
+        cs_l = QVBoxLayout(card_sch)
+        cs_l.setContentsMargins(20, 16, 20, 18)
+        cs_l.setSpacing(10)
+        cs_l.addWidget(SectionHeading("我的方案", accent=True))
+        sch_row = QHBoxLayout()
+        sch_row.setSpacing(8)
+        self.scheme_combo = QComboBox()
+        self.scheme_combo.setMinimumWidth(180)
+        sch_row.addWidget(self.scheme_combo)
+        b_apply = QPushButton("套用")
+        b_apply.setObjectName("soft")
+        b_apply.clicked.connect(self._apply_selected_scheme)
+        sch_row.addWidget(b_apply)
+        b_save = QPushButton("保存当前…")
+        b_save.setObjectName("soft")
+        b_save.clicked.connect(self._save_current_scheme)
+        sch_row.addWidget(b_save)
+        b_del = QPushButton("删除")
+        b_del.setObjectName("soft")
+        b_del.clicked.connect(self._delete_selected_scheme)
+        sch_row.addWidget(b_del)
+        sch_row.addStretch(1)
+        cs_l.addLayout(sch_row)
+        hint_sch = QLabel(
+            "把当前的模板、开关、繁简转换与 Word 排版存成方案；"
+            "换设备或换场景时一键套用（不影响批量列表与输出目录）。")
+        hint_sch.setObjectName("tp-hint")
+        hint_sch.setWordWrap(True)
+        cs_l.addWidget(hint_sch)
+        hl.addWidget(card_sch)
+        self._reload_schemes()
+
         # OCR 卡片
         card2 = Card()
         c2 = QVBoxLayout(card2)
@@ -1697,6 +1830,28 @@ class MainWindow(QWidget):
         about.setObjectName("tp-about")
         about_row.addWidget(about, 1)
         c3.addLayout(about_row)
+        # 日志与诊断（v1.8.8）：统一日志目录入口 + 一键导出脱敏诊断包
+        diag_row = QHBoxLayout()
+        diag_row.setSpacing(8)
+        diag_lbl = QLabel("日志目录：%s" % diag.log_dir())
+        diag_lbl.setObjectName("tp-hint")
+        diag_lbl.setWordWrap(True)
+        diag_row.addWidget(diag_lbl, 1)
+        b_logdir = QPushButton("打开日志目录")
+        b_logdir.setObjectName("soft")
+        b_logdir.clicked.connect(self._open_log_dir)
+        diag_row.addWidget(b_logdir)
+        b_diag = QPushButton("导出诊断包…")
+        b_diag.setObjectName("soft")
+        b_diag.setToolTip("最近 7 天日志 + 脱敏后的配置摘要打成 zip，便于反馈问题")
+        b_diag.clicked.connect(self._export_diag)
+        diag_row.addWidget(b_diag)
+        c3.addLayout(diag_row)
+        diag_hint = QLabel(
+            "崩溃日志（crash.log）与批量日志都在该目录；导出时 token / 密钥等字段自动替换为 ***。")
+        diag_hint.setObjectName("tp-hint")
+        diag_hint.setWordWrap(True)
+        c3.addWidget(diag_hint)
         hl.addWidget(card3)
         hl.addStretch(1)
 
@@ -1762,6 +1917,131 @@ class MainWindow(QWidget):
         except AttributeError:
             raw = dict(self.cfg.get("docx_layout") or {})
         return norm_docx_layout(raw)
+
+    # ---------- 日志与诊断（v1.8.8）----------
+    def _open_log_dir(self):
+        if not diag.open_log_dir():
+            Toast(self, "打不开日志目录：%s" % diag.log_dir(), "danger").pop(self)
+
+    def _export_diag(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出诊断包", diag.default_export_path(), "ZIP 压缩包 (*.zip)")
+        if not path:
+            return
+        if not path.lower().endswith(".zip"):
+            path += ".zip"
+        try:
+            out = diag.collect(path)
+        except Exception as e:
+            Toast(self, "导出诊断包失败：%s" % e, "danger").pop(self)
+            return
+        Toast(self, "已导出诊断包：%s" % os.path.basename(out), "success").pop(self)
+
+    # ---------- 我的方案（v1.8.8）----------
+    def _collect_scheme(self) -> dict:
+        from core.exporters import norm_docx_layout
+        return {
+            "template": self.tpl_combo.currentData(),
+            "use_ocr": self.sw_ocr.is_checked(),
+            "optimize_title": self.sw_title_opt.is_checked(),
+            "zh_convert": self.zh_choice.value(),
+            "with_toc": self.sw_toc.is_checked(),
+            "reading_layout": self.sw_reading.is_checked(),
+            "save_diff": self.sw_diff.is_checked(),
+            "save_report": self.sw_report.is_checked(),
+            "docx_layout": norm_docx_layout(self._docx_layout_collect()),
+        }
+
+    def _apply_scheme(self, d):
+        if not isinstance(d, dict):
+            return
+        tpl = d.get("template")
+        if isinstance(tpl, str):
+            i = self.tpl_combo.findData(tpl)
+            if i >= 0:
+                self.tpl_combo.setCurrentIndex(i)
+        for key, attr in (("use_ocr", "sw_ocr"), ("optimize_title", "sw_title_opt"),
+                          ("with_toc", "sw_toc"), ("reading_layout", "sw_reading"),
+                          ("save_diff", "sw_diff"), ("save_report", "sw_report")):
+            w = getattr(self, attr, None)
+            if w is not None and key in d:
+                try:
+                    w.set_checked(bool(d.get(key)))
+                except Exception:
+                    pass
+        if isinstance(d.get("zh_convert"), str):
+            try:
+                self.zh_choice.set_value(d["zh_convert"])
+            except Exception:
+                pass
+        lay = d.get("docx_layout")
+        if isinstance(lay, dict):
+            from core.exporters import norm_docx_layout
+            nl = norm_docx_layout(lay)
+            try:
+                self.docx_font_edit.setText(nl["font"])
+                self.docx_size_spin.setValue(float(nl["size"]))
+                self.docx_ls_spin.setValue(float(nl["line_spacing"]))
+                self.docx_indent_spin.setValue(float(nl["indent"]))
+                self.docx_code_edit.setText(nl["code_font"])
+            except Exception:
+                pass
+        self._on_ui_changed()
+
+    def _reload_schemes(self, select=""):
+        cb = getattr(self, "scheme_combo", None)
+        if cb is None:
+            return
+        sch = self.cfg.get("schemes")
+        if not isinstance(sch, dict):
+            sch = {}
+        cb.blockSignals(True)
+        cb.clear()
+        for name in sch:
+            cb.addItem(str(name))
+        if select:
+            i = cb.findText(select)
+            if i >= 0:
+                cb.setCurrentIndex(i)
+        cb.blockSignals(False)
+
+    def _save_current_scheme(self):
+        from PySide6.QtWidgets import QInputDialog
+        name, ok = QInputDialog.getText(self, "保存方案", "方案名称：")
+        if not ok:
+            return
+        name = (name or "").strip()
+        if not name:
+            return
+        sch = self.cfg.get("schemes")
+        if not isinstance(sch, dict):
+            sch = {}
+            self.cfg["schemes"] = sch
+        sch[name] = self._collect_scheme()
+        save_config(self.cfg)
+        self._reload_schemes(select=name)
+        Toast(self, "方案「%s」已保存" % name, "success").pop(self)
+
+    def _apply_selected_scheme(self):
+        cb = getattr(self, "scheme_combo", None)
+        name = cb.currentText() if cb is not None else ""
+        sch = self.cfg.get("schemes") or {}
+        if name not in sch:
+            Toast(self, "请先选择一个方案", "info").pop(self)
+            return
+        self._apply_scheme(sch[name])
+        Toast(self, "已套用方案「%s」" % name, "success").pop(self)
+
+    def _delete_selected_scheme(self):
+        cb = getattr(self, "scheme_combo", None)
+        name = cb.currentText() if cb is not None else ""
+        sch = self.cfg.get("schemes") or {}
+        if name not in sch:
+            return
+        sch.pop(name, None)
+        save_config(self.cfg)
+        self._reload_schemes()
+        Toast(self, "已删除方案「%s」" % name, "info").pop(self)
 
     def _save_settings(self):
         # Word 排版随「保存设置」一并落盘（v1.8.7）
@@ -1884,32 +2164,37 @@ class MainWindow(QWidget):
         return out
 
     def _parse_custom_rules(self):
-        """解析自定义正则编辑框：每行 `正则 => 替换文本`。"""
-        rules = []
-        text = getattr(self, "custom_rules_edit", None)
-        if text is None:
-            return rules
-        idx = 0
-        for raw in text.toPlainText().splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or line.startswith("//"):
-                continue
-            if "=>" in line:
-                pattern, repl = line.split("=>", 1)
-            else:
-                pattern, repl = line, ""
-            pattern = pattern.strip()
-            repl = repl.strip()
-            if not pattern:
-                continue
-            try:
-                re.compile(pattern)
-            except re.error:
-                continue
-            idx += 1
-            rules.append({"name": f"custom_{idx}", "pattern": pattern,
-                          "replacement": repl, "enabled": True})
+        """解析自定义正则编辑框：每行 `正则 => 替换文本`。
+
+        v1.8.8：逐行校验并回报非法正则（以前静默跳过）；替换文本支持
+        ``\\n`` / ``\\t`` 转义（常需要换行/制表符）。
+        """
+        rules, errors = parse_custom_rules_text(self.custom_rules_edit.toPlainText()
+                                                if getattr(self, "custom_rules_edit", None)
+                                                else "")
+        self._custom_rule_errors = errors
+        self._refresh_custom_rule_hint()
         return rules
+
+    def _refresh_custom_rule_hint(self, *_):
+        lbl = getattr(self, "custom_rules_err", None)
+        if lbl is None:
+            return
+        ed = getattr(self, "custom_rules_edit", None)
+        if ed is not None:
+            _r, errs = parse_custom_rules_text(ed.toPlainText())
+            self._custom_rule_errors = errs
+        else:
+            errs = getattr(self, "_custom_rule_errors", None) or []
+        if not errs:
+            lbl.setText("")
+            lbl.setVisible(False)
+            return
+        txt = "；".join("第 %d 行：%s" % (ln, msg) for ln, msg in errs[:3])
+        if len(errs) > 3:
+            txt += " 等 %d 处" % len(errs)
+        lbl.setText("有 %d 行规则被忽略（%s）" % (len(errs), txt))
+        lbl.setVisible(True)
 
     def _build_ruleset(self, options):
         rules = RuleSet(options["template"], options.get("rule_overrides"),
@@ -2139,6 +2424,12 @@ class MainWindow(QWidget):
         self.batch_log.appendPlainText(
             f"\n=== {head}：成功 {ok}，失败 {fail} ==="
             + ("\n（试跑结果不占用断点续跑记录；确认效果后可直接整库跑）" if trial else ""))
+        try:
+            agg = aggregate_stats(results)
+            if agg.get("ok"):
+                self.batch_log.appendPlainText(format_stats_text(agg))
+        except Exception:
+            pass
         msg = f"{head}：成功 {ok}" + (f"，失败 {fail}" if fail else "")
         Toast(self, msg, "success").pop(self)
         if not trial:
@@ -2298,6 +2589,7 @@ def _setup_default_font(app):
 
 
 def main():
+    diag.install_crash_hook()
     prune_old_logs()
     if "--selftest" in sys.argv:
         sys.exit(run_selftest())
