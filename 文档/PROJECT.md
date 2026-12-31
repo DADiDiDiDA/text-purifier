@@ -31,7 +31,7 @@ app.py ──> theme.py / backdrop.py / widgets.py（玻璃风格 UI 层，3 皮
 core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 ```
 
-`app.py` 有 2 个 `QThread` worker：`ProcessWorker`（单文件/文本粘贴/文件夹批量共用入口）与 `BatchWorker`（内部再驱动 `BatchProcessor` 线程池），均通过 `Signal` 回主线程；`MainWindow` 持有 4 个页面（处理中心、规则配置、报告中心、设置）。v1.5.0 起批量处理并入处理中心（输入模式三选一：文件处理 / 文件夹批量 / 文本粘贴）；v1.6.0 起 `BatchProcessor` 支持 `pause()/resume()`（暂停后正在执行的任务完成、其余等待），处理中心提供「暂停批量/继续批量」按钮与「对比预览」对话框（原文/净化文并排、difflib 变更块高亮）。
+`app.py` 有 2 个 `QThread` worker：`ProcessWorker`（单文件/文本粘贴/文件夹批量共用入口）与 `BatchWorker`（内部再驱动 `BatchProcessor` 线程池），均通过 `Signal` 回主线程；`MainWindow` 持有 4 个页面（处理中心、规则配置、报告中心、设置）。v1.5.0 起批量处理并入处理中心（输入模式三选一：文件处理 / 文件夹批量 / 文本粘贴）；v1.6.0 起 `BatchProcessor` 支持 `pause()/resume()`（暂停后正在执行的任务完成、其余等待），处理中心提供「暂停批量/继续批量」按钮与「对比预览」对话框（原文/净化文并排、difflib 变更块高亮）。v1.8.6 起 `BatchWorker(only_failed=True)` 只重试 `batch_state.json` 里 `status == "failed"` 且文件仍存在的条目（`rel_path` 取记录；文件已删除安全跳过），按钮「只重试失败项 (N)」按状态文件实时显隐。
 
 **核心数据流（`core/pipeline.py:61-259`）**：
 
@@ -75,7 +75,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 | `core/formatter.py` | 排版 | `FormatOptions` `:17`、`normalize_punctuation()` `:49`（R-04 省略号先于半角转全角）、`fix_quote_pairing()` `:103`、`format_document()` `:298`、`normalize_scene_separators()` `:348` |
 | `core/rules.py` | 规则 | `RuleSpec` `:16`、`DEFAULT_RULES` `:27`（46 条）、`SCENE_TEMPLATES` `:84`（6 套）、`RuleSet` `:247`、`compile_custom_rules()` `:316` |
 | `core/quality.py` | 质检 | `deduplicate()` `:26`（`mark_only` 干跑支持 H-05、相似章节合并）、`assess_quality()` `:95`、`add_structure_issues()` `:162`、`compute_fingerprint()` `:169` |
-| `core/exporters.py` | 输出 | `SUPPORTED_OUTPUT` `:17`（txt/epub/html/md/json）、`render_clean_text()` `:22`、`export_epub()` `:122`、`export_json()` `:168`、`render_diff()` `:198`、`export_document()` `:209` |
+| `core/exporters.py` | 输出 | `SUPPORTED_OUTPUT` `:17`（txt/epub/html/md/json/docx）、`render_clean_text()` `:22`、`export_epub()` `:122`、`export_json()` `:168`、`render_diff()` `:198`、`export_document()` `:209`；v1.8.6 起新增 `export_docx(doc, path)`：懒加载 `docx`（缺依赖抛中文 `RuntimeError`），Normal 字体 Calibri 12pt / 中文微软雅黑、1.5 倍行距、正文首行缩进 0.85cm，卷/章 → Heading 1/2，场景符居中 `* * *`，代码块 Consolas 10.5pt，表格经 `tables.parse_table` 转 Word 原生表格（Table Grid、表头加粗、列对齐映射）；核心属性写 title/author/comments |
 | `core/ocr_engine.py` | OCR | `_get_pymupdf()`（优先 `pymupdf`，兼容 `fitz`）、`get_engine()`（RapidOCR 单例惰性加载）、`is_available()`、`ocr_image()`、`ocr_pdf_page(page, pdf_path, page_index)`（用 PyMuPDF 打开源 PDF 渲染对应页）、`pdf_render_available()`、`ocr_pdf_path()` |
 | `core/batch.py` | 批量 | `STATE_VERSION` `:15`、`BatchState.save/load()` `:35,43`、`scan_folder()` `:57`、`BatchProcessor` `:84`（`_log()` `:109`、`_unchanged_done()` `:125`、`run()` `:136`） |
 | `core/pipeline.py` | 编排 | `DEFAULT_PIPELINE_OPTIONS` `:23`、`Pipeline` `:43`、`process_file()` `:61`、`process_text()` `:261`、`process_file()` 便捷函数 `:285` |
@@ -143,7 +143,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 | 新增场景模板 | `core/rules.py:SCENE_TEMPLATES` 添加配置字典（`rules` / `format` / `structure` / `clean` / `ocrfix` 五组），并确认 UI 模板下拉同步 |
 | 新增纠错词 | `core/ocrfix.py` 的 `OCR_PHRASE_FIXES`（OCR 词组）或 `COMMON_TYPO_FIXES`（错别字），词组级单向映射，禁止单字双向对换 |
 | 自定义正则清洗 | 已支持：`rules.custom_rules` + `compile_custom_rules()` + `cleaner.clean_document()`；UI 规则配置页每行 `正则 => 替换` |
-| 新增输出格式 | `core/exporters.py` `SUPPORTED_OUTPUT` + 新增 `render_*` + `export_document()` 分支；`app.py` 输出格式勾选区同步 |
+| 新增输出格式 | `core/exporters.py` `SUPPORTED_OUTPUT` + 新增 `render_*` 或 `export_*` + `export_document()` 分支；`app.py` 输出格式勾选区同步。docx（v1.8.6）按整本一次性导出（懒加载 python-docx），与 epub/json 同属 `whole_fmts`「全本」产物 |
 | 动态清洗器插件 | 预留扩展点，未实现（[进度.md](进度.md) 标 `[ ]`） |
 
 ## 8. 怎么验证
