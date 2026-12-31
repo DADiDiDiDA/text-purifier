@@ -868,7 +868,9 @@ class MainWindow(QWidget):
         btn_min.clicked.connect(self.showMinimized)
         btn_max.clicked.connect(self._toggle_max)
         btn_close.clicked.connect(self.close)
-        tl.addWidget(btn_min); tl.addWidget(btn_max); tl.addWidget(btn_close)
+        tl.addWidget(btn_min)
+        tl.addWidget(btn_max)
+        tl.addWidget(btn_close)
         self.winbtn_max = btn_max
         # 任务栏恢复窗口时同步"最大化"图标为"还原"
         self._qapp_state = None
