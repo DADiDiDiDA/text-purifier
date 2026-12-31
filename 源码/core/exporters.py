@@ -13,6 +13,7 @@ from typing import Dict, List, Optional
 
 from .models import BlockKind, Document, now_iso
 from .structure import generate_toc
+from . import tables
 
 SUPPORTED_OUTPUT = {"txt", "epub", "html", "md", "json"}
 
@@ -34,7 +35,8 @@ def render_clean_text(doc: Document, with_toc: bool = False,
             if b.kind == BlockKind.TOC:
                 # 目录块始终不直接输出；需要目录时按章节重新生成
                 continue
-            lines.append(b.text)
+            # Markdown 表格：TXT 输出为按显示宽度对齐的纯文本表格
+            lines.append(tables.render_text_table(b.text) if b.meta.get("table") else b.text)
         return "\n".join(lines)
 
     # 阅读版排版：段首缩进、段间距、章节分页（\f 供阅读器分页）
@@ -45,6 +47,11 @@ def render_clean_text(doc: Document, with_toc: bool = False,
             continue
         text = (b.text or "").strip()
         if not text:
+            continue
+        if b.meta.get("table"):
+            # 阅读版：表格对齐输出，不再加段首缩进与分页符
+            out.append(tables.render_text_table(b.text))
+            out.append("")
             continue
         if b.kind in heading_kinds:
             if out and out[-1] != "":
@@ -112,6 +119,9 @@ def render_html(doc: Document, css: str = "") -> str:
     if doc.metadata.intro:
         parts.append(f'<div class="intro">{html.escape(doc.metadata.intro)}</div>')
     for b in doc.blocks:
+        if b.meta.get("table"):
+            parts.append(tables.render_html_table(b.text))
+            continue
         txt = html.escape(b.text)
         if b.kind == BlockKind.TITLE or b.kind == BlockKind.TOC:
             continue
@@ -140,6 +150,9 @@ def _default_css() -> str:
     h3.chapter { margin-top: 32px; font-size: 19px; }
     p.body { text-indent: 2em; margin: 8px 0; }
     .scene { text-align: center; color: #aaa; margin: 24px 0; }
+    table.md-table { border-collapse: collapse; margin: 16px 0; width: 100%; font-size: 15px; }
+    table.md-table th, table.md-table td { border: 1px solid #d8dde6; padding: 6px 12px; }
+    table.md-table th { background: #f1f4f9; font-weight: 600; }
     """
 
 
@@ -164,19 +177,28 @@ def export_epub(doc: Document, out_path: str) -> None:
         except AttributeError:
             book.add_metadata("DC", "description", doc.metadata.intro)
 
+    def _epub_paras(blocks):
+        out = []
+        for b in blocks:
+            if b.meta.get("table"):
+                out.append(tables.render_html_table(b.text))
+            else:
+                out.append(f"<p>{html.escape(b.text)}</p>")
+        return "".join(out)
+
     chapters = []
     spine = ["nav"]
     for i, ch in enumerate(doc.chapters):
         c = epub.EpubHtml(title=ch.title or f"第{i + 1}章",
                           file_name=f"chapter_{i:04d}.xhtml", lang="zh")
-        paras = "".join(f"<p>{html.escape(b.text)}</p>" for b in ch.blocks)
+        paras = _epub_paras(ch.blocks)
         c.content = f"<html><body><h2>{html.escape(ch.title)}</h2>{paras}</body></html>"
         book.add_item(c)
         chapters.append(c)
         spine.append(c)
     if not chapters:
         c = epub.EpubHtml(title="正文", file_name="chapter_0000.xhtml", lang="zh")
-        paras = "".join(f"<p>{html.escape(b.text)}</p>" for b in doc.blocks)
+        paras = _epub_paras(doc.blocks)
         c.content = f"<html><body>{paras}</body></html>"
         book.add_item(c)
         chapters.append(c)

@@ -19,6 +19,7 @@ from typing import Callable, List, Optional, Tuple
 from .encoding import (decode_file, detect_encoding, iter_decoded_chunks,
                        normalize_encoding_name)
 from .models import BlockKind, Document, Metadata, TextBlock
+from .tables import is_table_separator
 
 # ------------------------------------------------------------------ 结构识别正则
 
@@ -119,22 +120,43 @@ def parse_txt(path: str, progress: Optional[Callable[[int, int], None]] = None) 
 # ------------------------------------------------------------------ Markdown
 
 def parse_md(path: str) -> Tuple[List[TextBlock], str]:
-    """解析 Markdown：以 # 标题分章，保留列表/引用/代码块。"""
+    """解析 Markdown：以 # 标题分章，保留列表/引用/代码块/表格。
+
+    GFM 管道表格（表头 + |---| 分隔行 + 数据行）整体收成一个 meta={"table": True}
+    的块，后续清洗 / 排版不改写它，输出时按目标格式渲染成对齐表格或 <table>。
+    """
     enc, text = decode_file(path)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = text.split("\n")
     blocks: List[TextBlock] = []
     in_code = False
     code_buf: List[str] = []
-    for i, line in enumerate(text.split("\n")):
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
         if line.strip().startswith("```"):
             if in_code:
                 blocks.append(_mk(BlockKind.BODY, "\n".join(code_buf), i, line=i + 1,
                                   meta={"code": True}))
                 code_buf = []
             in_code = not in_code
+            i += 1
             continue
         if in_code:
             code_buf.append(line)
+            i += 1
+            continue
+        # 表格：当前行含竖线且下一行是分隔行（| --- | :---: |）→ 收集连续数据行
+        if "|" in line and i + 1 < n and is_table_separator(lines[i + 1]):
+            tbuf = [line, lines[i + 1]]
+            j = i + 2
+            while j < n and lines[j].strip() and "|" in lines[j]:
+                tbuf.append(lines[j])
+                j += 1
+            blocks.append(_mk(BlockKind.BODY, "\n".join(tbuf), i, line=i + 1,
+                              meta={"table": True}))
+            i = j
             continue
         m = re.match(r"^(#{1,6})\s+(.+)$", line)
         if m:
@@ -143,17 +165,21 @@ def parse_md(path: str) -> Tuple[List[TextBlock], str]:
                 BlockKind.VOLUME if level == 2 else BlockKind.CHAPTER)
             blocks.append(_mk(kind, m.group(2).strip(), i, line=i + 1,
                               meta={"md_level": level}))
+            i += 1
             continue
         if re.match(r"^\s*[-*+]\s+", line) or re.match(r"^\s*\d+\.\s+", line):
             blocks.append(_mk(BlockKind.BODY, line.strip(), i, line=i + 1,
                               meta={"list": True}))
+            i += 1
             continue
         if line.strip().startswith(">"):
             blocks.append(_mk(BlockKind.NOTE, line.strip().lstrip("> "), i, line=i + 1))
+            i += 1
             continue
         kind = classify_line(line)
         if kind != BlockKind.UNKNOWN:
             blocks.append(_mk(kind, line, i, line=i + 1))
+        i += 1
     if in_code and code_buf:
         # 文件末尾未闭合的代码块：保留已收集的内容，避免整段丢失
         code_text = "\n".join(code_buf).rstrip("\n")
@@ -602,6 +628,22 @@ def parse_file(path: str, use_ocr: bool = False, ocr_func=None,
         doc.blocks = blocks
         doc.report.encoding = "文本层/OCR"
         doc.is_scanned = scanned
+        if scanned:
+            # 扫描版 PDF 的 OCR 回退结果写进报告：识别不到文字时明确提示原因，
+            # 不再静默得到一个空文档（用户可在处理报告的「问题」里看到）。
+            chars = sum(len(b.text.strip()) for b in blocks)
+            if chars < 20:
+                if not use_ocr or ocr_func is None:
+                    msg = ("检测到扫描版 PDF，但未启用 OCR，几乎没有可提取的文字；"
+                           "请在设置里开启 OCR 后重新处理")
+                else:
+                    msg = ("检测到扫描版 PDF，但 OCR 未能识别出文字"
+                           "（可能缺少 OCR 引擎 / 中文语言包，或页面过于模糊）；"
+                           "已保留原文本层")
+                doc.report.quality.add_issue("ocr_unavailable", "warning", msg)
+            else:
+                doc.report.quality.add_issue(
+                    "ocr_used", "info", f"扫描版 PDF：已通过 OCR 识别出约 {chars} 字文本")
 
     # 提取作者信息块到元数据
     for b in doc.blocks:

@@ -377,6 +377,10 @@ def repair_document(doc: Document,
     new_blocks: List[TextBlock] = []
 
     for bi, b in enumerate(doc.blocks):
+        if b.meta.get("table"):
+            # Markdown 表格：列结构 / 对齐依赖原始空白，不参与 OCR 修复与行合并
+            new_blocks.append(b)
+            continue
         if b.kind in (BlockKind.TITLE, BlockKind.VOLUME, BlockKind.CHAPTER, BlockKind.TOC,
                  BlockKind.META, BlockKind.INTRO, BlockKind.AUTHOR):
             # 标题/卷名/章名/目录不参与 OCR 字符修复，但繁简转换对标题同样生效
@@ -481,7 +485,8 @@ def apply_language_rules(doc: Document,
         return hits
     new_blocks: List[TextBlock] = []
     for bi, b in enumerate(doc.blocks):
-        if b.kind in (BlockKind.TITLE, BlockKind.VOLUME, BlockKind.CHAPTER, BlockKind.TOC):
+        if b.kind in (BlockKind.TITLE, BlockKind.VOLUME, BlockKind.CHAPTER, BlockKind.TOC) \
+                or b.meta.get("table"):
             new_blocks.append(b)
             continue
         cur = b.text

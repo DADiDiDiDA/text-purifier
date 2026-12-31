@@ -2,7 +2,7 @@
 
 > 面向接手本项目的 AI / 新维护者。目标：5 分钟内建立系统模型、知道哪些约束不能破、改完怎么验证。
 > 用户视角见 [README.md](README.md)，功能完成状态与待验证假设见 [进度.md](进度.md)。
-> 代码事实核对基线：`源码/app.py:38 APP_VERSION = "1.8.4"`（README 更新日志亦至 v1.8.4）。
+> 代码事实核对基线：`源码/app.py:38 APP_VERSION = "1.8.5"`（README 更新日志亦至 v1.8.5）。
 > 正文 §1–§9 为当前事实（权威）；文末「附录」保留原《PROJECT.md · 程序实现方式》全文，章节编号沿用原版。
 > 附录与正文冲突时以正文与代码为准。未实测项标「未验证 / 待确认」，不写通过。
 
@@ -67,6 +67,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 | `theme.py` / `backdrop.py` / `widgets.py` | UI 层 | 3 皮肤 × 明暗 6 套调色板（`PRESET_ORDER` `:152`）、全局 QSS 与 WCAG 对比度工具；不透明自绘背景 + Win11 DWM 原生圆角；`GlyphIcon` / `IconButton` / `ArrowSpinBox` / `HelpIcon` / `Toast` / `ScoreRing` 等自绘控件 |
 | `core/models.py` | 数据 | `BlockKind` / `TextBlock` / `Chapter` / `Volume` / `Metadata` / `Hit` / `Issue` / `QualityReport` / `ProcessingReport` / `Document`；`fingerprint()` `:228` 去空白后 SHA-256 |
 | `core/encoding.py` | 编码 | `detect_bom()` `:24`、`_score()` `:39`、`detect_encoding()` `:53`（假 BOM 校验 H-02）、`iter_decoded_chunks()` `:164`（TXT 增量解码 + 伪 BOM 跳过）、`normalize_encoding_name()` `:213` |
+| `core/tables.py` | 表格 | `split_row()`、`is_table_separator()`、`parse_table()`、`render_text_table()`（TXT 等宽对齐）、`render_html_table()`（HTML/EPUB `<table>`） |
 | `core/parsers.py` | 解析 | `SUPPORTED` `:551`（9 个扩展名 → 7 种格式）；`classify_line()` `:46`；`parse_txt()` `:75`、`parse_md()` `:120`、`parse_html()` `:161`、`parse_json()` `:237`、`parse_docx()` `:258`、`parse_epub()` `:295`、`parse_pdf()` `:437`（H-16 页眉页脚窗口、双栏、竖排）；`parse_file()` `:554` |
 | `core/cleaner.py` | 噪声 | `_Rule` `:19`、`_URL_TAIL` `:34`、`_dialogue_spans()` `:44`、`_strip_new_empty_quotes()` `:66`、`build_rules()` `:85`（15 条正则）、`_is_ad_paragraph()` `:149`（H-22 保守策略）、`_protected()` `:176`、`clean_document()` `:183`、`clean_text_string()` `:327` |
 | `core/ocrfix.py` | 修复/语言 | `repair_document()` `:363`（OCR 词组纠错、标点、全半角、断行、繁简、乱码剔除）、`apply_language_rules()` `:460`（大小写/数字/错别字）、`_protected_text()` `:517`、`convert_chinese()` `:198`、`normalize_english_case()` `:314` |
@@ -103,6 +104,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 17. **日志生命周期**：`LOG_KEEP_DAYS=7`、`LOG_ROTATE_SIZE=1MB`；`prune_old_logs()` `:167` 在 `main()` 与 `--selftest` 前执行，`BatchProcessor._log()` `:109` 追加前也检查体积并轮转 `.old`（仅一份旧档）。
 18. **I12 · 规则开关持久化语义（v1.4.8 / H-20 确认）**：`_collect_rule_overrides()` 只保存与模板默认不同的开关；**`_on_template_changed()` 切换模板不覆盖用户手动开关，`rule_overrides` 原样保留**；仅「恢复模板默认」按钮（`_reset_rules`）清空 overrides；`_build_ruleset()` 另套用当前开关控件状态。
 19. **扫描 PDF 渲染链（v1.4.8 / P1）**：`parse_pdf()` 用 `pypdf` 逐页读取，须把 `(page, path, pi)` 传给 `ocr_func`；`ocr_pdf_page()` 用 PyMuPDF 打开源 PDF 渲染对应页（pypdf.PageObject 无 `get_pixmap`），并兼容单参数自定义 `ocr_func`；`requirements.txt` 与 `TextPurifier.spec` 必须同时声明/收集 `pymupdf`/`fitz`（v1.4.7 及更早因缺此依赖且调用错误，扫描 PDF OCR 静默返回空）。
+21. **Markdown 表格是原样块（v1.8.5）**：`parse_md()` 把 GFM 管道表格整体收成一个 `meta={"table": True}` 的 BODY 块；`cleaner` / `ocrfix` / `formatter` 必须跳过它（否则规则删格、行合并或缩写进都会破坏列结构）；TXT 由 `tables.render_text_table()` 对齐输出，HTML/EPUB 由 `tables.render_html_table()` 转 `<table>`，MD 原样输出；`parse_file()` 对扫描版 PDF 的 OCR 结果写入 `quality.issues`（`ocr_unavailable` / `ocr_used`），不得写进 `report.errors`（那会让流水线提前中止）。
 20. **打包形态与依赖收集（v1.8.1 onedir）**：`TextPurifier.spec` 使用 `EXE(exclude_binaries=True)` + `COLLECT(..., contents_directory="_internal")`，产出 `文本净化器.exe` + `_internal\`（DLL / PYD / 模型 / assets），部署时必须同级整体复制；`app_root()` 取 exe 所在目录（不是 `_internal\`），`resource_path()` 走 `sys._MEIPASS`（onedir 下指向 `_internal\`）；必须 `collect_all` RapidOCR/ONNXRuntime 模型与 DLL、PyMuPDF 渲染组件；不启用 UPX（避免加载 DLL 时二次解压）；打包须使用依赖齐全的 Python 3.13 环境（v1.4.3 曾因误用 3.15 导致 OCR 不可用）。
 
 ## 5. 常见坑

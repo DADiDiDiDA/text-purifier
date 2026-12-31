@@ -208,6 +208,10 @@ def clean_document(doc: Document, rules: Optional[List[_Rule]] = None,
     new_blocks: List[TextBlock] = []
     for bi, b in enumerate(doc.blocks):
         text = b.text
+        if b.meta.get("table"):
+            # Markdown 表格：整块原样保留，规则清洗可能删掉单元格/竖线，破坏列结构
+            new_blocks.append(b)
+            continue
         if _protected(text, whitelist):
             new_blocks.append(b)
             continue
@@ -297,7 +301,7 @@ def clean_document(doc: Document, rules: Optional[List[_Rule]] = None,
         seen: Set[str] = set()
         kept: List[TextBlock] = []
         for bi, b in enumerate(doc.blocks):
-            if b.kind != BlockKind.BODY:
+            if b.kind != BlockKind.BODY or b.meta.get("table"):
                 kept.append(b)
                 continue
             key = re.sub(r"\s+", "", b.text)
@@ -316,6 +320,10 @@ def clean_document(doc: Document, rules: Optional[List[_Rule]] = None,
         last_kind = None
         for bi, b in enumerate(doc.blocks):
             s = b.text.strip()
+            if b.meta.get("table"):
+                kept2.append(b)
+                last_line, last_kind = s, b.kind
+                continue
             if b.kind == BlockKind.BODY and s and s == last_line and b.kind == last_kind:
                 hits.append(Hit("duplicate_line", HitAction.REMOVE, bi, 0, len(s), s,
                                 context=s[:60], line=b.line))
