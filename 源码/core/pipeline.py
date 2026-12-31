@@ -45,6 +45,8 @@ DEFAULT_PIPELINE_OPTIONS: Dict = {
     "output_suffix": ".净化版",
     "keep_original": False,         # 是否在输出目录保留转换前的原件副本
     "filename_template": "",       # 输出文件名模板，如 {作者}/{书名}/{章节}
+    # Word(.docx) 排版参数（v1.8.7）：None = 用默认；dict 见 exporters.norm_docx_layout
+    "docx_layout": None,
 }
 
 
@@ -331,6 +333,7 @@ class Pipeline:
                     suffix=output_suffix,
                     source_path=path,
                     keep_original=keep_original,
+                    docx_layout=self.opts.get("docx_layout"),
                 )
             first_path = ""
             for ch in doc.chapters:
@@ -372,8 +375,10 @@ class Pipeline:
                 suffix=output_suffix,
                 source_path=path,
                 keep_original=keep_original,
+                docx_layout=self.opts.get("docx_layout"),
             )
 
+        doc.report.output_path = doc.report.output_path or ""
         report.duration_ms = int((time.time() - started) * 1000)
         report.finished_at = now_iso()
         prog(100, 100, "完成")

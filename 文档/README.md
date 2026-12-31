@@ -6,7 +6,7 @@
 | --- | --- |
 | 平台 | Windows 10 / 11 |
 | 技术栈 | Python 3.13 · PySide6 · PyInstaller（onedir 目录分发，免安装） · RapidOCR(ONNXRuntime) · PyMuPDF（扫描 PDF 渲染） |
-| 版本 | v1.8.6 |
+| 版本 | v1.8.7 |
 | 形态 | `文本净化器.exe` + `_internal\` 依赖目录 + 源码目录；全部处理本地离线完成 |
 
 ## 目录结构

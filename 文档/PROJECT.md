@@ -2,7 +2,7 @@
 
 > 面向接手本项目的 AI / 新维护者。目标：5 分钟内建立系统模型、知道哪些约束不能破、改完怎么验证。
 > 用户视角见 [README.md](README.md)，功能完成状态与待验证假设见 [进度.md](进度.md)。
-> 代码事实核对基线：`源码/app.py:38 APP_VERSION = "1.8.5"`（README 更新日志亦至 v1.8.5）。
+> 代码事实核对基线：`源码/app.py:39 APP_VERSION = "1.8.7"`（README 更新日志亦至 v1.8.7）。
 > 正文 §1–§9 为当前事实（权威）；文末「附录」保留原《PROJECT.md · 程序实现方式》全文，章节编号沿用原版。
 > 附录与正文冲突时以正文与代码为准。未实测项标「未验证 / 待确认」，不写通过。
 
@@ -75,7 +75,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 | `core/formatter.py` | 排版 | `FormatOptions` `:17`、`normalize_punctuation()` `:49`（R-04 省略号先于半角转全角）、`fix_quote_pairing()` `:103`、`format_document()` `:298`、`normalize_scene_separators()` `:348` |
 | `core/rules.py` | 规则 | `RuleSpec` `:16`、`DEFAULT_RULES` `:27`（46 条）、`SCENE_TEMPLATES` `:84`（6 套）、`RuleSet` `:247`、`compile_custom_rules()` `:316` |
 | `core/quality.py` | 质检 | `deduplicate()` `:26`（`mark_only` 干跑支持 H-05、相似章节合并）、`assess_quality()` `:95`、`add_structure_issues()` `:162`、`compute_fingerprint()` `:169` |
-| `core/exporters.py` | 输出 | `SUPPORTED_OUTPUT` `:17`（txt/epub/html/md/json/docx）、`render_clean_text()` `:22`、`export_epub()` `:122`、`export_json()` `:168`、`render_diff()` `:198`、`export_document()` `:209`；v1.8.6 起新增 `export_docx(doc, path)`：懒加载 `docx`（缺依赖抛中文 `RuntimeError`），Normal 字体 Calibri 12pt / 中文微软雅黑、1.5 倍行距、正文首行缩进 0.85cm，卷/章 → Heading 1/2，场景符居中 `* * *`，代码块 Consolas 10.5pt，表格经 `tables.parse_table` 转 Word 原生表格（Table Grid、表头加粗、列对齐映射）；核心属性写 title/author/comments |
+| `core/exporters.py` | 输出 | `SUPPORTED_OUTPUT` `:17`（txt/epub/html/md/json/docx）、`render_clean_text()` `:22`、`export_epub()` `:122`、`export_json()` `:168`、`render_diff()` `:198`、`export_document()` `:209`；v1.8.6 起新增 `export_docx(doc, path)`：懒加载 `docx`（缺依赖抛中文 `RuntimeError`），Normal 字体 Calibri 12pt / 中文微软雅黑、1.5 倍行距、正文首行缩进 0.85cm，卷/章 → Heading 1/2，场景符居中 `* * *`，代码块 Consolas 10.5pt，表格经 `tables.parse_table` 转 Word 原生表格（Table Grid、表头加粗、列对齐映射）；核心属性写 title/author/comments；v1.8.7 起新增 `DOCX_DEFAULT_LAYOUT` / `norm_docx_layout(layout)`（size 8–22pt、line_spacing 1.0–3.0、indent 0–2 字符，非法回默认），`export_docx(doc, path, layout=None)` 全部按排版渲染：Normal 字体 / 字号 / 行距 / eastAsia、正文缩进 indent>0 才设、代码块用 `layout["code_font"]` 且字号 −1.5pt；`export_document()` 透传 `docx_layout` 参数 |
 | `core/ocr_engine.py` | OCR | `_get_pymupdf()`（优先 `pymupdf`，兼容 `fitz`）、`get_engine()`（RapidOCR 单例惰性加载）、`is_available()`、`ocr_image()`、`ocr_pdf_page(page, pdf_path, page_index)`（用 PyMuPDF 打开源 PDF 渲染对应页）、`pdf_render_available()`、`ocr_pdf_path()` |
 | `core/batch.py` | 批量 | `STATE_VERSION` `:15`、`BatchState.save/load()` `:35,43`、`scan_folder()` `:57`、`BatchProcessor` `:84`（`_log()` `:109`、`_unchanged_done()` `:125`、`run()` `:136`） |
 | `core/pipeline.py` | 编排 | `DEFAULT_PIPELINE_OPTIONS` `:23`、`Pipeline` `:43`、`process_file()` `:61`、`process_text()` `:261`、`process_file()` 便捷函数 `:285` |

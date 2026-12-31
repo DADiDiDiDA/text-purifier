@@ -19,7 +19,8 @@ import traceback
 from PySide6.QtCore import QPointF, QRectF, Qt, QThread, Signal, QTimer
 from PySide6.QtGui import (QBrush, QColor, QFont, QGuiApplication, QIcon, QLinearGradient,
                            QPainter, QPen, QPixmap, QTextCursor)
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
+from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDoubleSpinBox,
+                               QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit,
                                QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
                                QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
@@ -35,7 +36,7 @@ from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl,
                      ScoreRing, HelpIcon, GlyphIcon, IconButton, ArrowSpinBox,
                      ChoiceButton, MetricCell)
 
-APP_VERSION = "1.8.6"
+APP_VERSION = "1.8.7"
 
 LOG_KEEP_DAYS = 7       # 日志保留天数：启动时清理更早的日志
 LOG_ROTATE_SIZE = 1 << 20  # batch.log 超过 1MB 时轮转为 batch.log.old
@@ -306,7 +307,7 @@ class BatchWorker(QThread):
     failed = Signal(str)
 
     def __init__(self, source_dir, options, rules_dict, max_workers, resume, recursive,
-                 only_failed=False):
+                 only_failed=False, limit=0):
         super().__init__()
         self.source_dir = source_dir
         self.options = options
@@ -315,12 +316,18 @@ class BatchWorker(QThread):
         self.resume = resume
         self.recursive = recursive
         self.only_failed = bool(only_failed)
+        # 试跑（v1.8.7）：limit > 0 时只处理扫描结果的前 N 个文件，
+        # 且状态 / 日志写到独立的 batch_trial_* 文件，不污染断点续跑记录
+        self.limit = max(0, int(limit or 0))
         self.processor = None
 
     def run(self):
         try:
             state_path = os.path.join(ROOT, "config", "batch_state.json")
             log_path = os.path.join(ROOT, "config", "batch.log")
+            if self.limit and not self.only_failed:
+                state_path = os.path.join(ROOT, "config", "batch_trial_state.json")
+                log_path = os.path.join(ROOT, "config", "batch_trial.log")
             if self.only_failed:
                 # 只重试上次批量里 status == failed 的文件（v1.8.6）
                 st = BatchState.load(state_path)
@@ -335,6 +342,8 @@ class BatchWorker(QThread):
                 tasks.sort(key=lambda t: t.rel_path)
             else:
                 tasks = scan_folder(self.source_dir, recursive=self.recursive)
+                if self.limit:
+                    tasks = tasks[:self.limit]
 
             def proc(task):
                 rules = RuleSet.from_dict(self.rules_dict)
@@ -356,8 +365,10 @@ class BatchWorker(QThread):
                                 source_dir=self.source_dir)
             self.processor = bp
             # 日志头部记录版本与时间，便于追溯每次批量使用的程序版本
+            trial_mark = (f"（试跑前 {self.limit} 个）"
+                          if self.limit and not self.only_failed else "")
             bp._log(f"=== 文本净化器 v{APP_VERSION} · 批量开始"
-                    f"{'（仅重试失败项）' if self.only_failed else ''} · "
+                    f"{'（仅重试失败项）' if self.only_failed else ''}{trial_mark} · "
                     f"{time.strftime('%Y-%m-%d %H:%M:%S')} · 源目录: {self.source_dir} ===")
             results = bp.run(tasks, resume=(self.resume and not self.only_failed),
                              progress=lambda d, t, name: self.progress.emit(d, t, name))
@@ -901,6 +912,24 @@ class MainWindow(QWidget):
         self.workers_spin.setValue(int(proc.get("max_workers", 4) or 4))
         self.workers_spin.setFixedWidth(70)
         batch_row.addWidget(self.workers_spin)
+        # 试跑（v1.8.7）：只处理前 N 个文件验证模板效果，不占用断点续跑记录
+        batch_row.addWidget(QLabel("试跑前"))
+        self.trial_spin = ArrowSpinBox()
+        self.trial_spin.setRange(1, 50)
+        self.trial_spin.setValue(int(proc.get("batch_trial", 3) or 3))
+        self.trial_spin.setFixedWidth(64)
+        self.trial_spin.setToolTip("试跑只处理扫描到的前 N 个文件；结果不写入断点续跑记录")
+        batch_row.addWidget(self.trial_spin)
+        batch_row.addWidget(QLabel("个"))
+        self.btn_batch_trial = QPushButton("试跑")
+        self.btn_batch_trial.setObjectName("soft")
+        self.btn_batch_trial.setFixedHeight(26)
+        self.btn_batch_trial.setCursor(Qt.PointingHandCursor)
+        self.btn_batch_trial.setToolTip(
+            "只处理扫描到的前 N 个文件（见左侧数字），先看效果再整库跑；"
+            "试跑结果不占用断点续跑记录")
+        self.btn_batch_trial.clicked.connect(lambda: self._start_batch(trial=True))
+        batch_row.addWidget(self.btn_batch_trial)
         batch_row.addStretch(1)
         self.batch_opts_box.setVisible(False)
         cl.addWidget(self.batch_opts_box)
@@ -1583,6 +1612,71 @@ class MainWindow(QWidget):
         c2.addLayout(ocr_row)
         hl.addWidget(card2)
 
+        # Word 排版卡片（v1.8.7）：导出 .docx 的字体 / 字号 / 行距 / 缩进 / 代码字体
+        card_docx = Card()
+        cd = QVBoxLayout(card_docx)
+        cd.setContentsMargins(20, 16, 20, 18)
+        cd.setSpacing(10)
+        cd.addWidget(SectionHeading("Word 排版", accent=True))
+        hint = QLabel("导出 Word（.docx）时使用的排版参数；修改后点下方「保存设置」生效。")
+        hint.setWordWrap(True)
+        hint.setObjectName("tp-hint")
+        cd.addWidget(hint)
+        dl1 = QHBoxLayout()
+        dl1.setSpacing(10)
+        dl1.addWidget(QLabel("正文字体"))
+        dl_docx = (self.cfg.get("docx_layout") or {}) if isinstance(
+            self.cfg.get("docx_layout"), dict) else {}
+        from core.exporters import DOCX_DEFAULT_LAYOUT
+        self.docx_font_edit = QLineEdit(str(dl_docx.get("font") or DOCX_DEFAULT_LAYOUT["font"]))
+        self.docx_font_edit.setMaximumWidth(160)
+        dl1.addWidget(self.docx_font_edit)
+        dl1.addSpacing(8)
+        dl1.addWidget(QLabel("字号"))
+        self.docx_size_spin = QDoubleSpinBox()
+        self.docx_size_spin.setRange(8.0, 22.0)
+        self.docx_size_spin.setSingleStep(0.5)
+        self.docx_size_spin.setDecimals(1)
+        self.docx_size_spin.setSuffix(" pt")
+        self.docx_size_spin.setValue(float(dl_docx.get("size") or DOCX_DEFAULT_LAYOUT["size"]))
+        self.docx_size_spin.setFixedWidth(110)
+        dl1.addWidget(self.docx_size_spin)
+        dl1.addSpacing(8)
+        dl1.addWidget(QLabel("行距"))
+        self.docx_ls_spin = QDoubleSpinBox()
+        self.docx_ls_spin.setRange(1.0, 3.0)
+        self.docx_ls_spin.setSingleStep(0.1)
+        self.docx_ls_spin.setDecimals(2)
+        self.docx_ls_spin.setSuffix(" 倍")
+        self.docx_ls_spin.setValue(float(dl_docx.get("line_spacing")
+                                         or DOCX_DEFAULT_LAYOUT["line_spacing"]))
+        self.docx_ls_spin.setFixedWidth(104)
+        dl1.addWidget(self.docx_ls_spin)
+        dl1.addStretch(1)
+        cd.addLayout(dl1)
+        dl2 = QHBoxLayout()
+        dl2.setSpacing(10)
+        dl2.addWidget(QLabel("首行缩进"))
+        self.docx_indent_spin = QDoubleSpinBox()
+        self.docx_indent_spin.setRange(0.0, 2.0)
+        self.docx_indent_spin.setSingleStep(0.05)
+        self.docx_indent_spin.setDecimals(2)
+        self.docx_indent_spin.setSuffix(" cm")
+        self.docx_indent_spin.setValue(float(dl_docx.get("indent")
+                                             if dl_docx.get("indent") is not None
+                                             else DOCX_DEFAULT_LAYOUT["indent"]))
+        self.docx_indent_spin.setFixedWidth(110)
+        dl2.addWidget(self.docx_indent_spin)
+        dl2.addSpacing(8)
+        dl2.addWidget(QLabel("代码块字体"))
+        self.docx_code_edit = QLineEdit(
+            str(dl_docx.get("code_font") or DOCX_DEFAULT_LAYOUT["code_font"]))
+        self.docx_code_edit.setMaximumWidth(160)
+        dl2.addWidget(self.docx_code_edit)
+        dl2.addStretch(1)
+        cd.addLayout(dl2)
+        hl.addWidget(card_docx)
+
         # 关于卡片
         card3 = Card()
         c3 = QVBoxLayout(card3)
@@ -1655,7 +1749,28 @@ class MainWindow(QWidget):
         except Exception as e:
             self.ocr_status.setText(f"错误: {e}")
 
+    def _docx_layout_collect(self) -> dict:
+        """从设置页控件收集 Word 排版参数（控件不存在时回读 cfg / 默认值）。"""
+        from core.exporters import norm_docx_layout
+        raw = {}
+        try:
+            raw = {"font": self.docx_font_edit.text().strip(),
+                   "size": self.docx_size_spin.value(),
+                   "line_spacing": self.docx_ls_spin.value(),
+                   "indent": self.docx_indent_spin.value(),
+                   "code_font": self.docx_code_edit.text().strip()}
+        except AttributeError:
+            raw = dict(self.cfg.get("docx_layout") or {})
+        return norm_docx_layout(raw)
+
     def _save_settings(self):
+        # Word 排版随「保存设置」一并落盘（v1.8.7）
+        self.cfg["docx_layout"] = self._docx_layout_collect()
+        proc = self.cfg.setdefault("processing", {})
+        try:
+            proc["batch_trial"] = int(self.trial_spin.value())
+        except AttributeError:
+            pass
         save_config(self.cfg)
         Toast(self, "设置已保存", "success").pop(self)
 
@@ -1751,6 +1866,7 @@ class MainWindow(QWidget):
             "blacklist": [w.strip() for w in self.blacklist_edit.text().split(",") if w.strip()],
             "custom_rules": self._parse_custom_rules(),
             "rule_overrides": self._collect_rule_overrides(),
+            "docx_layout": self._docx_layout_collect(),
         }
 
     def _collect_rule_overrides(self):
@@ -1925,7 +2041,7 @@ class MainWindow(QWidget):
         except Exception as e:
             Toast(self, f"预览失败: {e}", "danger").pop(self)
 
-    def _start_batch(self, only_failed: bool = False):
+    def _start_batch(self, only_failed: bool = False, trial: bool = False):
         if self.batch_worker and self.batch_worker.isRunning():
             return
         d = self.path_edit.text().strip()
@@ -1936,14 +2052,17 @@ class MainWindow(QWidget):
         rules = self._build_ruleset(options)
         self._sync_processing_to_cfg()
         save_config(self.cfg)
+        limit = int(self.trial_spin.value()) if trial else 0
         self.batch_worker = BatchWorker(
             d, options, rules.to_dict(), self.workers_spin.value(),
-            self.sw_resume.is_checked(), self.sw_recursive.is_checked(),
-            only_failed=only_failed)
+            # 试跑不占断点续跑记录：忽略 resume，状态写独立文件
+            self.sw_resume.is_checked() and not trial, self.sw_recursive.is_checked(),
+            only_failed=only_failed, limit=limit)
         self.batch_worker.progress.connect(self._on_batch_progress)
         self.batch_worker.finished_ok.connect(self._on_batch_done)
         self.batch_worker.failed.connect(self._on_batch_failed)
         self.btn_batch_start.setEnabled(False)
+        self.btn_batch_trial.setEnabled(False)
         self.btn_batch_cancel.setVisible(True)
         self.btn_batch_cancel.setEnabled(True)
         self.btn_batch_pause.setVisible(True)
@@ -1952,6 +2071,9 @@ class MainWindow(QWidget):
         self.btn_batch_retry.setEnabled(False)
         if only_failed:
             self.batch_log.setPlainText("开始重试上次失败的项…")
+        elif trial:
+            self.batch_log.setPlainText(
+                "开始试跑（前 %d 个文件，结果不占用断点续跑记录）…" % limit)
         else:
             self.batch_log.setPlainText("开始扫描…")
         self.batch_worker.start()
@@ -1998,11 +2120,13 @@ class MainWindow(QWidget):
 
     def _on_batch_done(self, results):
         self.btn_batch_start.setEnabled(True)
+        self.btn_batch_trial.setEnabled(True)
         self.btn_batch_cancel.setEnabled(False)
         self.btn_batch_cancel.setVisible(False)
         self.btn_batch_pause.setVisible(False)
         self.batch_progress_bar.set_value(100)
         only_failed = bool(getattr(self.batch_worker, "only_failed", False))
+        trial = bool(getattr(self.batch_worker, "limit", 0))
         if not results and only_failed:
             self.batch_progress.setText("没有需要重试的失败项")
             self.batch_log.appendPlainText("\n=== 没有需要重试的失败项 ===")
@@ -2011,13 +2135,18 @@ class MainWindow(QWidget):
         ok = sum(1 for v in results.values() if v[0] == "done")
         fail = sum(1 for v in results.values() if v[0] == "failed")
         self.batch_progress.setText(f"完成：成功 {ok}，失败 {fail}")
-        self.batch_log.appendPlainText(f"\n=== 批量完成：成功 {ok}，失败 {fail} ===")
-        msg = f"批量完成：成功 {ok}" + (f"，失败 {fail}（可点「只重试失败项」）" if fail else "")
+        head = "试跑完成" if trial else "批量完成"
+        self.batch_log.appendPlainText(
+            f"\n=== {head}：成功 {ok}，失败 {fail} ==="
+            + ("\n（试跑结果不占用断点续跑记录；确认效果后可直接整库跑）" if trial else ""))
+        msg = f"{head}：成功 {ok}" + (f"，失败 {fail}" if fail else "")
         Toast(self, msg, "success").pop(self)
-        self._refresh_batch_retry_btn()
+        if not trial:
+            self._refresh_batch_retry_btn()
 
     def _on_batch_failed(self, msg):
         self.btn_batch_start.setEnabled(True)
+        self.btn_batch_trial.setEnabled(True)
         self.btn_batch_cancel.setEnabled(False)
         self.btn_batch_cancel.setVisible(False)
         self.btn_batch_pause.setVisible(False)

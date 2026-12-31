@@ -213,8 +213,44 @@ def export_epub(doc: Document, out_path: str) -> None:
 
 # ------------------------------------------------------------------ Word 输出
 
-def export_docx(doc: Document, out_path: str) -> None:
-    """生成 Word 文档（.docx）：保留书名 / 分卷 / 章节标题、表格与场景分隔符。"""
+DOCX_DEFAULT_LAYOUT = {"font": "微软雅黑", "size": 12.0, "line_spacing": 1.5,
+                       "indent": 0.85, "code_font": "Consolas"}
+
+
+def norm_docx_layout(layout=None) -> dict:
+    """Word 排版参数归一化（v1.8.7）：非法 / 缺省值回默认，数值夹到安全范围。
+
+    font: 中西文正文字体；size: 字号 pt(8..22)；line_spacing: 行距倍数(1.0..3.0)；
+    indent: 首行缩进 cm(0..2)；code_font: 代码块字体。代码字号随正文缩放。
+    """
+    out = dict(DOCX_DEFAULT_LAYOUT)
+    if not isinstance(layout, dict):
+        return out
+
+    def _num(k, lo, hi, default):
+        try:
+            v = float(layout.get(k))
+        except (TypeError, ValueError):
+            return default
+        return max(lo, min(hi, v))
+
+    f = str(layout.get("font") or "").strip()
+    if f:
+        out["font"] = f
+    cf = str(layout.get("code_font") or "").strip()
+    if cf:
+        out["code_font"] = cf
+    out["size"] = _num("size", 8.0, 22.0, out["size"])
+    out["line_spacing"] = _num("line_spacing", 1.0, 3.0, out["line_spacing"])
+    out["indent"] = _num("indent", 0.0, 2.0, out["indent"])
+    return out
+
+
+def export_docx(doc: Document, out_path: str, layout=None) -> None:
+    """生成 Word 文档（.docx）：保留书名 / 分卷 / 章节标题、表格与场景分隔符。
+
+    layout（v1.8.7）：排版参数（见 norm_docx_layout）；None 用默认值。
+    """
     try:
         from docx import Document as DocxDocument
         from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -224,21 +260,25 @@ def export_docx(doc: Document, out_path: str) -> None:
     except ImportError as e:
         raise RuntimeError("缺少 python-docx，无法输出 Word 文档") from e
 
+    lay = norm_docx_layout(layout)
+    code_size = max(8.0, lay["size"] - 1.5)
     out = DocxDocument()
     normal = out.styles["Normal"]
-    normal.font.name = "Calibri"
-    normal.font.size = Pt(12)
+    normal.font.name = lay["font"]
+    normal.font.size = Pt(lay["size"])
     try:
-        normal.element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), "微软雅黑")
+        normal.element.get_or_add_rPr().get_or_add_rFonts().set(
+            qn("w:eastAsia"), lay["font"])
     except Exception:
         pass
     try:
-        normal.paragraph_format.line_spacing = 1.5
+        normal.paragraph_format.line_spacing = lay["line_spacing"]
         normal.paragraph_format.space_after = Pt(6)
     except Exception:
         pass
 
-    def _font_run(run, name: str = "微软雅黑"):
+    def _font_run(run, name=None):
+        name = name or lay["font"]
         try:
             run.font.name = name
             rpr = run._element.get_or_add_rPr()
@@ -259,7 +299,8 @@ def export_docx(doc: Document, out_path: str) -> None:
         for line in (text or "").split("\n"):
             p = out.add_paragraph()
             try:
-                p.paragraph_format.first_line_indent = Cm(0.85)
+                if lay["indent"] > 0:
+                    p.paragraph_format.first_line_indent = Cm(lay["indent"])
             except Exception:
                 pass
             _font_run(p.add_run(line))
@@ -326,8 +367,14 @@ def export_docx(doc: Document, out_path: str) -> None:
             p = out.add_paragraph()
             run = p.add_run(b.text)
             try:
-                run.font.name = "Consolas"
-                run.font.size = Pt(10.5)
+                run.font.name = lay["code_font"]
+                rpr = run._element.get_or_add_rPr()
+                rfonts = rpr.find(qn("w:rFonts"))
+                if rfonts is None:
+                    rfonts = OxmlElement("w:rFonts")
+                    rpr.append(rfonts)
+                rfonts.set(qn("w:eastAsia"), lay["code_font"])
+                run.font.size = Pt(code_size)
             except Exception:
                 pass
         else:
@@ -391,7 +438,8 @@ def export_document(doc: Document, out_dir: str, basename: str,
                     add_suffix: bool = True,
                     suffix: str = ".净化版",
                     source_path: str = "",
-                    keep_original: bool = False) -> Dict[str, str]:
+                    keep_original: bool = False,
+                    docx_layout: Optional[dict] = None) -> Dict[str, str]:
     """导出全部产物，返回 {类型: 路径}。
 
     overwrite=True 时输出到源文件所在目录；若输出扩展名与源文件相同且未加后缀，
@@ -448,7 +496,7 @@ def export_document(doc: Document, out_dir: str, basename: str,
         elif fmt == "epub":
             export_epub(doc, path)
         elif fmt == "docx":
-            export_docx(doc, path)
+            export_docx(doc, path, docx_layout)
         outputs[fmt] = path
 
     # 原始版
