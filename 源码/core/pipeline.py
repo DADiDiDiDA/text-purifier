@@ -309,7 +309,7 @@ class Pipeline:
             formats = [f.lower() for f in self.opts["output_formats"]
                        if f.lower() in SUPPORTED_OUTPUT]
             split_fmts = [f for f in formats if f in ("txt", "md", "html")]
-            whole_fmts = [f for f in formats if f in ("epub", "json")]
+            whole_fmts = [f for f in formats if f in ("epub", "json", "docx")]
             whole_name = structure.render_name_template(
                 template, title=doc.metadata.title, author=doc.metadata.author,
                 source_stem=source_stem, chapter="全本", chapter_count=len(doc.chapters))

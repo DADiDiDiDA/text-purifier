@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""输出与报告：TXT / EPUB / HTML / Markdown / JSON；净化版/原始版/差异版；
+"""输出与报告：TXT / EPUB / HTML / Markdown / Word(.docx) / JSON；净化版/原始版/差异版；
 处理报告 JSON；作者话/广告/注释单独导出；阅读版排版。"""
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from .models import BlockKind, Document, now_iso
 from .structure import generate_toc
 from . import tables
 
-SUPPORTED_OUTPUT = {"txt", "epub", "html", "md", "json"}
+SUPPORTED_OUTPUT = {"txt", "epub", "html", "md", "json", "docx"}
 
 
 # ------------------------------------------------------------------ 文档渲染
@@ -211,6 +211,130 @@ def export_epub(doc: Document, out_path: str) -> None:
     epub.write_epub(out_path, book)
 
 
+# ------------------------------------------------------------------ Word 输出
+
+def export_docx(doc: Document, out_path: str) -> None:
+    """生成 Word 文档（.docx）：保留书名 / 分卷 / 章节标题、表格与场景分隔符。"""
+    try:
+        from docx import Document as DocxDocument
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn
+        from docx.shared import Cm, Pt
+    except ImportError as e:
+        raise RuntimeError("缺少 python-docx，无法输出 Word 文档") from e
+
+    out = DocxDocument()
+    normal = out.styles["Normal"]
+    normal.font.name = "Calibri"
+    normal.font.size = Pt(12)
+    try:
+        normal.element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), "微软雅黑")
+    except Exception:
+        pass
+    try:
+        normal.paragraph_format.line_spacing = 1.5
+        normal.paragraph_format.space_after = Pt(6)
+    except Exception:
+        pass
+
+    def _font_run(run, name: str = "微软雅黑"):
+        try:
+            run.font.name = name
+            rpr = run._element.get_or_add_rPr()
+            rfonts = rpr.find(qn("w:rFonts"))
+            if rfonts is None:
+                rfonts = OxmlElement("w:rFonts")
+                rpr.append(rfonts)
+            rfonts.set(qn("w:eastAsia"), name)
+        except Exception:
+            pass
+
+    def _heading(text: str, level: int) -> None:
+        h = out.add_heading(text or "", level=max(1, min(6, int(level))))
+        for r in h.runs:
+            _font_run(r)
+
+    def _body(text: str) -> None:
+        for line in (text or "").split("\n"):
+            p = out.add_paragraph()
+            try:
+                p.paragraph_format.first_line_indent = Cm(0.85)
+            except Exception:
+                pass
+            _font_run(p.add_run(line))
+
+    def _table(text: str) -> bool:
+        rows, aligns = tables.parse_table(text)
+        if not rows:
+            return False
+        ncols = max(len(r) for r in rows)
+        t = out.add_table(rows=len(rows), cols=ncols)
+        try:
+            t.style = "Table Grid"
+        except Exception:
+            pass
+        amap = {"center": WD_ALIGN_PARAGRAPH.CENTER,
+                "right": WD_ALIGN_PARAGRAPH.RIGHT,
+                "left": WD_ALIGN_PARAGRAPH.LEFT}
+        for ri, row in enumerate(rows):
+            for ci in range(ncols):
+                cell = t.cell(ri, ci)
+                p = cell.paragraphs[0]
+                al = aligns[ci] if ci < len(aligns) else "left"
+                p.alignment = amap.get(al, WD_ALIGN_PARAGRAPH.LEFT)
+                run = p.add_run(row[ci] if ci < len(row) else "")
+                _font_run(run)
+                if ri == 0:
+                    run.bold = True
+        return True
+
+    cp = out.core_properties
+    if doc.metadata.title:
+        cp.title = doc.metadata.title
+    if doc.metadata.author:
+        cp.author = doc.metadata.author
+    if doc.metadata.intro:
+        cp.comments = doc.metadata.intro
+
+    if doc.metadata.title:
+        h = out.add_heading(doc.metadata.title, 0)
+        for r in h.runs:
+            _font_run(r)
+    if doc.metadata.author:
+        p = out.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        _font_run(p.add_run("作者：" + doc.metadata.author))
+    if doc.metadata.intro:
+        _heading("简介", 2)
+        _body(doc.metadata.intro)
+
+    for b in doc.blocks:
+        if b.kind in (BlockKind.TITLE, BlockKind.TOC):
+            continue
+        if b.meta.get("table") and _table(b.text):
+            continue
+        if b.kind == BlockKind.VOLUME:
+            _heading(b.text, 1)
+        elif b.kind == BlockKind.CHAPTER:
+            _heading(b.text, 2)
+        elif b.kind == BlockKind.SCENE:
+            p = out.add_paragraph()
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            _font_run(p.add_run("* * *"))
+        elif b.meta.get("code"):
+            p = out.add_paragraph()
+            run = p.add_run(b.text)
+            try:
+                run.font.name = "Consolas"
+                run.font.size = Pt(10.5)
+            except Exception:
+                pass
+        else:
+            _body(b.text)
+    out.save(out_path)
+
+
 # ------------------------------------------------------------------ JSON 输出
 
 def export_json(doc: Document, out_path: str) -> None:
@@ -323,6 +447,8 @@ def export_document(doc: Document, out_dir: str, basename: str,
             export_json(doc, path)
         elif fmt == "epub":
             export_epub(doc, path)
+        elif fmt == "docx":
+            export_docx(doc, path)
         outputs[fmt] = path
 
     # 原始版

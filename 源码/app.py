@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QF
                                QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 import core.pipeline as pipeline_mod
-from core.batch import BatchProcessor, scan_folder
+from core.batch import BatchProcessor, BatchState, BatchTask, scan_folder
 from core.parsers import SUPPORTED
 from core.rules import SCENE_TEMPLATES, RuleSet
 from theme import (THEME, build_qss, qc, rgba, UI_FONT_FAMILIES)
@@ -35,7 +35,7 @@ from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl,
                      ScoreRing, HelpIcon, GlyphIcon, IconButton, ArrowSpinBox,
                      ChoiceButton, MetricCell)
 
-APP_VERSION = "1.8.5"
+APP_VERSION = "1.8.6"
 
 LOG_KEEP_DAYS = 7       # 日志保留天数：启动时清理更早的日志
 LOG_ROTATE_SIZE = 1 << 20  # batch.log 超过 1MB 时轮转为 batch.log.old
@@ -305,7 +305,8 @@ class BatchWorker(QThread):
     finished_ok = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, source_dir, options, rules_dict, max_workers, resume, recursive):
+    def __init__(self, source_dir, options, rules_dict, max_workers, resume, recursive,
+                 only_failed=False):
         super().__init__()
         self.source_dir = source_dir
         self.options = options
@@ -313,13 +314,27 @@ class BatchWorker(QThread):
         self.max_workers = max_workers
         self.resume = resume
         self.recursive = recursive
+        self.only_failed = bool(only_failed)
         self.processor = None
 
     def run(self):
         try:
-            tasks = scan_folder(self.source_dir, recursive=self.recursive)
             state_path = os.path.join(ROOT, "config", "batch_state.json")
             log_path = os.path.join(ROOT, "config", "batch.log")
+            if self.only_failed:
+                # 只重试上次批量里 status == failed 的文件（v1.8.6）
+                st = BatchState.load(state_path)
+                tasks = []
+                for pth, rec in (st.tasks or {}).items():
+                    if not isinstance(rec, dict) or rec.get("status") != "failed":
+                        continue
+                    if not os.path.isfile(pth):
+                        continue
+                    rel = rec.get("rel_path") or os.path.relpath(pth, self.source_dir)
+                    tasks.append(BatchTask(pth, rel))
+                tasks.sort(key=lambda t: t.rel_path)
+            else:
+                tasks = scan_folder(self.source_dir, recursive=self.recursive)
 
             def proc(task):
                 rules = RuleSet.from_dict(self.rules_dict)
@@ -341,9 +356,10 @@ class BatchWorker(QThread):
                                 source_dir=self.source_dir)
             self.processor = bp
             # 日志头部记录版本与时间，便于追溯每次批量使用的程序版本
-            bp._log(f"=== 文本净化器 v{APP_VERSION} · 批量开始 · "
+            bp._log(f"=== 文本净化器 v{APP_VERSION} · 批量开始"
+                    f"{'（仅重试失败项）' if self.only_failed else ''} · "
                     f"{time.strftime('%Y-%m-%d %H:%M:%S')} · 源目录: {self.source_dir} ===")
-            results = bp.run(tasks, resume=self.resume,
+            results = bp.run(tasks, resume=(self.resume and not self.only_failed),
                              progress=lambda d, t, name: self.progress.emit(d, t, name))
             self.finished_ok.emit({k: (v.status, v.error) for k, v in results.items()})
         except Exception as e:
@@ -965,13 +981,15 @@ class MainWindow(QWidget):
             "· Markdown —— 保留章节标题语法\n"
             "· HTML —— 带样式的网页格式\n"
             "· JSON 章节结构 —— 机器可读的章节数据\n"
-            "· EPUB —— 电子书格式，适合导入阅读器"))
+            "· EPUB —— 电子书格式，适合导入阅读器\n"
+            "· Word 文档（.docx）—— 可直接用 Word / WPS 编辑，保留标题与表格"))
         fmt_head.addStretch(1)
         fmt_box.addLayout(fmt_head)
         selected_fmts = set(proc.get("output_formats") or ["txt"])
         self.fmt_switches = {}
         for label, key in [("TXT", "txt"), ("Markdown", "md"), ("HTML", "html"),
-                           ("JSON 章节结构", "json"), ("EPUB", "epub")]:
+                           ("JSON 章节结构", "json"), ("EPUB", "epub"),
+                           ("Word 文档", "docx")]:
             sw = ToggleSwitch(key in selected_fmts)
             self.fmt_switches[key] = sw
             fmt_box.addWidget(self._toggle_row(label, sw, label_width=112))
@@ -1109,6 +1127,14 @@ class MainWindow(QWidget):
         self.btn_batch_cancel.clicked.connect(self._cancel_batch)
         self.btn_batch_cancel.setVisible(False)
         action_row.addWidget(self.btn_batch_cancel)
+        self.btn_batch_retry = QPushButton("只重试失败项")
+        self.btn_batch_retry.setObjectName("soft")
+        self.btn_batch_retry.setFixedHeight(40)
+        self.btn_batch_retry.setToolTip("只重新处理上次批量失败的文件，已成功的文件不再重复处理")
+        self.btn_batch_retry.clicked.connect(lambda: self._start_batch(only_failed=True))
+        self.btn_batch_retry.setVisible(False)
+        action_row.addWidget(self.btn_batch_retry)
+        self._refresh_batch_retry_btn()
         lay.addWidget(action_card)
 
         # ===== 结果区 =====
@@ -1899,7 +1925,7 @@ class MainWindow(QWidget):
         except Exception as e:
             Toast(self, f"预览失败: {e}", "danger").pop(self)
 
-    def _start_batch(self):
+    def _start_batch(self, only_failed: bool = False):
         if self.batch_worker and self.batch_worker.isRunning():
             return
         d = self.path_edit.text().strip()
@@ -1912,7 +1938,8 @@ class MainWindow(QWidget):
         save_config(self.cfg)
         self.batch_worker = BatchWorker(
             d, options, rules.to_dict(), self.workers_spin.value(),
-            self.sw_resume.is_checked(), self.sw_recursive.is_checked())
+            self.sw_resume.is_checked(), self.sw_recursive.is_checked(),
+            only_failed=only_failed)
         self.batch_worker.progress.connect(self._on_batch_progress)
         self.batch_worker.finished_ok.connect(self._on_batch_done)
         self.batch_worker.failed.connect(self._on_batch_failed)
@@ -1922,8 +1949,30 @@ class MainWindow(QWidget):
         self.btn_batch_pause.setVisible(True)
         self.btn_batch_pause.setEnabled(True)
         self.btn_batch_pause.setText("暂停批量")
-        self.batch_log.setPlainText("开始扫描…")
+        self.btn_batch_retry.setEnabled(False)
+        if only_failed:
+            self.batch_log.setPlainText("开始重试上次失败的项…")
+        else:
+            self.batch_log.setPlainText("开始扫描…")
         self.batch_worker.start()
+
+    def _refresh_batch_retry_btn(self):
+        """「只重试失败项」按钮：仅在批量状态文件里存在失败记录时出现。"""
+        btn = getattr(self, "btn_batch_retry", None)
+        if btn is None:
+            return
+        n = 0
+        try:
+            st = BatchState.load(os.path.join(ROOT, "config", "batch_state.json"))
+            n = sum(1 for rec in (st.tasks or {}).values()
+                    if isinstance(rec, dict) and rec.get("status") == "failed")
+        except Exception:
+            n = 0
+        running = bool(getattr(self, "batch_worker", None)
+                       and self.batch_worker.isRunning())
+        btn.setText("只重试失败项 (%d)" % n if n else "只重试失败项")
+        btn.setVisible(n > 0)
+        btn.setEnabled(n > 0 and not running)
 
     def _toggle_batch_pause(self):
         """暂停/继续批量队列：暂停后正在执行的任务会完成，其余等待。"""
@@ -1953,11 +2002,19 @@ class MainWindow(QWidget):
         self.btn_batch_cancel.setVisible(False)
         self.btn_batch_pause.setVisible(False)
         self.batch_progress_bar.set_value(100)
+        only_failed = bool(getattr(self.batch_worker, "only_failed", False))
+        if not results and only_failed:
+            self.batch_progress.setText("没有需要重试的失败项")
+            self.batch_log.appendPlainText("\n=== 没有需要重试的失败项 ===")
+            self._refresh_batch_retry_btn()
+            return
         ok = sum(1 for v in results.values() if v[0] == "done")
         fail = sum(1 for v in results.values() if v[0] == "failed")
         self.batch_progress.setText(f"完成：成功 {ok}，失败 {fail}")
         self.batch_log.appendPlainText(f"\n=== 批量完成：成功 {ok}，失败 {fail} ===")
-        Toast(self, f"批量完成：成功 {ok}", "success").pop(self)
+        msg = f"批量完成：成功 {ok}" + (f"，失败 {fail}（可点「只重试失败项」）" if fail else "")
+        Toast(self, msg, "success").pop(self)
+        self._refresh_batch_retry_btn()
 
     def _on_batch_failed(self, msg):
         self.btn_batch_start.setEnabled(True)
@@ -1966,6 +2023,7 @@ class MainWindow(QWidget):
         self.btn_batch_pause.setVisible(False)
         self.batch_progress_bar.set_value(0)
         self.batch_log.appendPlainText(f"失败：{msg}")
+        self._refresh_batch_retry_btn()
 
     def _cancel_batch(self):
         if self.batch_worker and self.batch_worker.processor:
