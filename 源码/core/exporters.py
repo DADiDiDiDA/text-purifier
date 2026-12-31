@@ -8,7 +8,6 @@ import difflib
 import html
 import json
 import os
-import re
 import shutil
 from typing import Dict, List, Optional
 
@@ -30,15 +29,41 @@ def render_clean_text(doc: Document, with_toc: bool = False,
         lines.extend(toc)
         lines.append("")
         lines.append("")
+    if not reading_layout:
+        for b in doc.blocks:
+            if b.kind == BlockKind.TOC:
+                # 目录块始终不直接输出；需要目录时按章节重新生成
+                continue
+            lines.append(b.text)
+        return "\n".join(lines)
+
+    # 阅读版排版：段首缩进、段间距、章节分页（\f 供阅读器分页）
+    out = list(lines)
+    heading_kinds = (BlockKind.TITLE, BlockKind.VOLUME, BlockKind.CHAPTER)
     for b in doc.blocks:
         if b.kind == BlockKind.TOC:
-            # 目录块始终不直接输出；需要目录时按章节重新生成
             continue
-        lines.append(b.text)
-    text = "\n".join(lines)
-    if reading_layout:
-        text = re.sub(r"\n{2,}", "\n\n", text)
-    return text
+        text = (b.text or "").strip()
+        if not text:
+            continue
+        if b.kind in heading_kinds:
+            if out and out[-1] != "":
+                out.append("")
+            if out:
+                out.append("\f")
+            out.append(text)
+            out.append("")
+        elif b.kind == BlockKind.BODY:
+            if not text.startswith("\u3000\u3000"):
+                text = "\u3000\u3000" + text
+            out.append(text)
+            out.append("")
+        else:
+            out.append(text)
+            out.append("")
+    while out and out[-1] == "":
+        out.pop()
+    return "\n".join(out)
 
 
 def render_markdown(doc: Document) -> str:

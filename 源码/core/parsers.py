@@ -154,6 +154,13 @@ def parse_md(path: str) -> Tuple[List[TextBlock], str]:
         kind = classify_line(line)
         if kind != BlockKind.UNKNOWN:
             blocks.append(_mk(kind, line, i, line=i + 1))
+    if in_code and code_buf:
+        # 文件末尾未闭合的代码块：保留已收集的内容，避免整段丢失
+        code_text = "\n".join(code_buf).rstrip("\n")
+        if code_text:
+            total_lines = text.count("\n") + 1
+            blocks.append(_mk(BlockKind.BODY, code_text, total_lines - 1,
+                              line=total_lines, meta={"code": True}))
     return blocks, normalize_encoding_name(enc)
 
 
@@ -511,9 +518,9 @@ def parse_pdf(path: str, use_ocr: bool = False,
         try:
             items: List[Tuple[float, float, str]] = []
 
-            def visitor(text, cm, tm, font_dict, font_size):
+            def visitor(text, cm, tm, font_dict, font_size, _items=items):
                 if text.strip():
-                    items.append((float(tm[4]), float(tm[5]), text))
+                    _items.append((float(tm[4]), float(tm[5]), text))
 
             page.extract_text(visitor_text=visitor)
             if items:

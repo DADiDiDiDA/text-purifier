@@ -58,7 +58,8 @@ def scan_folder(root: str, recursive: bool = True,
                 exclude: Optional[List[str]] = None) -> List[BatchTask]:
     """扫描文件夹中的可处理文件。"""
     # 默认跳过输出/备份目录，避免把程序自己的产物当成待处理文件
-    exclude = list(exclude or []) + ["净化输出", "原件备份", ".git", "__pycache__", "venv", ".venv"]
+    exclude = list(exclude or []) + ["输出", "净化输出", "原件备份", ".git", "__pycache__", "venv", ".venv"]
+    excl_lower = {str(x).lower() for x in exclude if x}
     tasks: List[BatchTask] = []
     if os.path.isfile(root):
         ext = os.path.splitext(root)[1].lower().lstrip(".")
@@ -68,9 +69,8 @@ def scan_folder(root: str, recursive: bool = True,
     for dirpath, dirnames, filenames in os.walk(root):
         if not recursive:
             dirnames[:] = []
-        # 排除目录
-        dirnames[:] = [d for d in dirnames
-                       if d not in exclude and not any(x in dirpath for x in exclude)]
+        # 按目录名精确排除（原先对 dirpath 做子串匹配，根目录名里含 "venv" 会误杀整棵树）
+        dirnames[:] = [d for d in dirnames if d.lower() not in excl_lower]
         for fn in filenames:
             ext = os.path.splitext(fn)[1].lower().lstrip(".")
             if ext not in SUPPORTED:

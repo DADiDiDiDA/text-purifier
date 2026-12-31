@@ -308,6 +308,10 @@ def format_document(doc: Document, opts: FormatOptions,
             cur = b.text
         elif b.kind == BlockKind.SCENE:
             cur = "　　* * *"
+        elif b.meta.get("code"):
+            # 代码块（Markdown 围栏）：原样保留，避免缩进/空格压缩/引号替换破坏代码
+            new_blocks.append(b)
+            continue
         elif opts.preserve_special and is_special_layout(b.text):
             # 诗歌/歌词/书信等：保留原排版，不做缩进与合并
             sub_opts = FormatOptions(**{**opts.__dict__, "indent_enabled": False,

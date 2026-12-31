@@ -35,7 +35,7 @@ from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl,
                      ScoreRing, HelpIcon, GlyphIcon, IconButton, ArrowSpinBox,
                      ChoiceButton, MetricCell)
 
-APP_VERSION = "1.8.3"
+APP_VERSION = "1.8.4"
 
 LOG_KEEP_DAYS = 7       # 日志保留天数：启动时清理更早的日志
 LOG_ROTATE_SIZE = 1 << 20  # batch.log 超过 1MB 时轮转为 batch.log.old
@@ -229,7 +229,7 @@ DEFAULT_CONFIG = {
         "save_original": False, "save_diff": False, "save_report": True,
         "save_extracted": True, "with_toc": False, "reading_layout": False,
         "use_ocr": True, "scene_style": "star", "max_workers": 4,
-        "reading_layout": False, "dry_run": False,
+        "dry_run": False,
         "optimize_title": False, "zh_convert": "auto",
         "overwrite_original": False, "add_suffix": False, "keep_original": False,
         "filename_template": "{书名}-{作者}",
@@ -290,7 +290,7 @@ class ProcessWorker(QThread):
             p = pipeline_mod.Pipeline(self.options)
             p.set_rules(self.rules)
             if self.text_content is not None:
-                doc = p.process_text(self.text_content, basename=self.basename or "文本")
+                doc = p.process_text(self.text_content, self.basename or "文本")
             else:
                 doc = p.process_file(self.path,
                                      progress=lambda c, t, s: self.progress.emit(c, t, s),
@@ -1834,7 +1834,8 @@ class MainWindow(QWidget):
         if self._text_mode:
             # 文本模式：在输出区显示净化结果
             from core.exporters import render_clean_text
-            text = render_clean_text(doc)
+            rl = bool((self.cfg.get("processing") or {}).get("reading_layout"))
+            text = render_clean_text(doc, reading_layout=rl)
             self.output_view.setPlainText(text)
             self.progress_label.setText(
                 f"完成 · 命中 {len(r.hits)} 处 · 评分 {r.quality.score}")
@@ -1980,10 +1981,12 @@ class MainWindow(QWidget):
             self.output_view.setPlainText(f"输出目录：{OUTPUT_DIR}")
 
     def closeEvent(self, e):
-        if self.worker and self.worker.isRunning():
-            self.worker.terminate()
-        if self.batch_worker and self.batch_worker.isRunning():
-            self.batch_worker.terminate()
+        # terminate() 后必须 wait：否则 QThread 对象随窗口析构时线程仍在跑，
+        # Qt 会直接 abort（且后台可能正在写输出文件）。
+        for w in (getattr(self, "worker", None), getattr(self, "batch_worker", None)):
+            if w and w.isRunning():
+                w.terminate()
+                w.wait(2000)
         self.cfg["geometry"] = {"width": self.width(), "height": self.height(),
                                 "x": self.x(), "y": self.y()}
         save_config(self.cfg)

@@ -21,17 +21,17 @@ _COMMON_CN = set("的一是在不了有和人这中大为上个国我以要他�
 
 
 def detect_bom(data: bytes) -> Optional[str]:
-    """根据 BOM 判断编码。"""
+    """根据 BOM 判断编码。4 字节 BOM 必须先于 2 字节判断（UTF-32-LE 以 FF FE 开头）。"""
     if data.startswith(b"\xef\xbb\xbf"):
         return "utf-8-sig"
-    if data.startswith(b"\xff\xfe"):
-        return "utf-16-le"
-    if data.startswith(b"\xfe\xff"):
-        return "utf-16-be"
     if data.startswith(b"\xff\xfe\x00\x00"):
         return "utf-32-le"
     if data.startswith(b"\x00\x00\xfe\xff"):
         return "utf-32-be"
+    if data.startswith(b"\xff\xfe"):
+        return "utf-16-le"
+    if data.startswith(b"\xfe\xff"):
+        return "utf-16-be"
     return None
 
 

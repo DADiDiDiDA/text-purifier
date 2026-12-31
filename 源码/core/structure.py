@@ -149,14 +149,20 @@ def normalize_chapter_title(raw: str, use_cn: bool = False) -> str:
     return f"第{number_str}章"
 
 
-def _int_to_cn(n: int) -> str:
-    """整数转中文数字（简化版，覆盖 1~9999）。"""
+def _int_to_cn(n: int, _in_unit: bool = False) -> str:
+    """整数转中文数字（简化版，覆盖 1~9999）。
+
+    _in_unit=True 表示处于百/千位的余数位置，此时 10~19 需带前导「一」
+    （110 读作「一百一十」而非「一百十」）。
+    """
     if n <= 0:
         return "零"
     if n < 10:
         return "零一二三四五六七八九"[n]
     if n < 20:
-        return "十" + ("零一二三四五六七八九"[n - 10] if n > 10 else "")
+        if n == 10:
+            return "一十" if _in_unit else "十"
+        return ("一十" if _in_unit else "十") + "零一二三四五六七八九"[n - 10]
     if n < 100:
         return "零一二三四五六七八九"[n // 10] + "十" + ("零一二三四五六七八九"[n % 10] if n % 10 else "")
     if n < 1000:
@@ -166,15 +172,15 @@ def _int_to_cn(n: int) -> str:
             return h + "百"
         if rest < 10:
             return h + "百零" + "零一二三四五六七八九"[rest]
-        return h + "百" + _int_to_cn(rest)
+        return h + "百" + _int_to_cn(rest, True)
     if n < 10000:
         t = "零一二三四五六七八九"[n // 1000]
         rest = n % 1000
         if rest == 0:
             return t + "千"
         if rest < 100:
-            return t + "千零" + _int_to_cn(rest)
-        return t + "千" + _int_to_cn(rest)
+            return t + "千零" + _int_to_cn(rest, True)
+        return t + "千" + _int_to_cn(rest, True)
     # 万以上：直接返回阿拉伯数字，避免复杂读法
     return str(n)
 
@@ -590,13 +596,25 @@ def optimize_title(text: str) -> str:
     return s or text.strip()
 
 
+_WIN_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
 def sanitize_filename(name: str, fallback: str = "文本") -> str:
     """把标题清洗为可用的文件名（去掉系统非法字符）。"""
     s = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", (name or "").strip())
     s = s.strip(" ._-")
     if len(s) > 80:
         s = s[:80].rstrip(" ._-")
-    return s or fallback
+    if not s:
+        return fallback
+    # Windows 保留设备名（CON/NUL/COM1…）无法创建普通文件，补下划线规避
+    if s.split(".", 1)[0].strip().upper() in _WIN_RESERVED:
+        s += "_"
+    return s
 
 
 # 输出文件名模板可用变量
@@ -628,13 +646,12 @@ def render_name_template(template: str, *, title: str = "", author: str = "",
     # 变量值（书名/章节标题等）里出现的 / \ 会被 sanitize_filename 替换为 _，
     # 不会再被误当作子目录切分（如书名 "123/45678" → 单个文件 123_45678）。
     parts: List[str] = []
+    # 单次正则替换：避免变量值里本身带 {作者} 之类文本被二次展开，未知占位符替换为空
+    _ph = re.compile(r"\{([^{}]*)\}")
     for seg in re.split(r"[\\/]+", tpl):
         if not seg:
             continue
-        for key, val in values.items():
-            seg = seg.replace("{" + key + "}", val)
-        # 清除未被替换的占位符（含花括号），避免产生奇怪文件名
-        seg = re.sub(r"\{[^{}]*\}", "", seg)
+        seg = _ph.sub(lambda m: values.get(m.group(1), ""), seg)
         # 分隔符收拢：连续/带空白的 - _ — – 折叠为单个 -；首尾多余分隔符剔除
         seg = re.sub(r"\s*[-_—–]+\s*", "-", seg)
         seg = seg.strip().strip("-_. ")
