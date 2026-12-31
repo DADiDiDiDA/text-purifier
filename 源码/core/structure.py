@@ -247,7 +247,6 @@ def split_chapters(doc: Document, auto_split: bool = True,
     supp_pairs: List[tuple] = []          # (补充章, 其标题块)
 
     def flush():
-        nonlocal cur_chapter
         if cur_chapter is not None:
             cur_chapter.blocks = pending_chapter_blocks[:]
             cur_chapter.word_count = sum(len(b.text.strip()) for b in pending_chapter_blocks)

@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import re
-from collections import Counter
 from typing import Dict, List, Optional, Set, Tuple
 
 from .models import BlockKind, Document, Hit, HitAction, TextBlock

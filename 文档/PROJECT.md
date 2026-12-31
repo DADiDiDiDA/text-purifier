@@ -2,7 +2,7 @@
 
 > 面向接手本项目的 AI / 新维护者。目标：5 分钟内建立系统模型、知道哪些约束不能破、改完怎么验证。
 > 用户视角见 [README.md](README.md)，功能完成状态与待验证假设见 [进度.md](进度.md)。
-> 代码事实核对基线：`源码/app.py:41 APP_VERSION = "1.8.1"`（README 更新日志亦至 v1.8.1）。
+> 代码事实核对基线：`源码/app.py:38 APP_VERSION = "1.8.3"`（README 更新日志亦至 v1.8.3）。
 > 正文 §1–§9 为当前事实（权威）；文末「附录」保留原《PROJECT.md · 程序实现方式》全文，章节编号沿用原版。
 > 附录与正文冲突时以正文与代码为准。未实测项标「未验证 / 待确认」，不写通过。
 
@@ -72,7 +72,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 | `core/ocrfix.py` | 修复/语言 | `repair_document()` `:363`（OCR 词组纠错、标点、全半角、断行、繁简、乱码剔除）、`apply_language_rules()` `:460`（大小写/数字/错别字）、`_protected_text()` `:517`、`convert_chinese()` `:198`、`normalize_english_case()` `:314` |
 | `core/structure.py` | 结构 | `cn_to_int()` `:21`、`roman_to_int()` `:48`、`normalize_chapter_title()` `:85`、`split_chapters()` `:146`、`sync_chapters()` `:233`、`generate_toc()` `:253`、`detect_structure_issues()` `:271`、`extract_metadata()` `:347`、`repair_chapter_boundaries()` `:391`（H-08） |
 | `core/formatter.py` | 排版 | `FormatOptions` `:17`、`normalize_punctuation()` `:49`（R-04 省略号先于半角转全角）、`fix_quote_pairing()` `:103`、`format_document()` `:298`、`normalize_scene_separators()` `:348` |
-| `core/rules.py` | 规则 | `RuleSpec` `:16`、`DEFAULT_RULES` `:27`（46 条）、`SCENE_TEMPLATES` `:84`（5 套）、`RuleSet` `:247`、`compile_custom_rules()` `:316` |
+| `core/rules.py` | 规则 | `RuleSpec` `:16`、`DEFAULT_RULES` `:27`（46 条）、`SCENE_TEMPLATES` `:84`（6 套）、`RuleSet` `:247`、`compile_custom_rules()` `:316` |
 | `core/quality.py` | 质检 | `deduplicate()` `:26`（`mark_only` 干跑支持 H-05、相似章节合并）、`assess_quality()` `:95`、`add_structure_issues()` `:162`、`compute_fingerprint()` `:169` |
 | `core/exporters.py` | 输出 | `SUPPORTED_OUTPUT` `:17`（txt/epub/html/md/json）、`render_clean_text()` `:22`、`export_epub()` `:122`、`export_json()` `:168`、`render_diff()` `:198`、`export_document()` `:209` |
 | `core/ocr_engine.py` | OCR | `_get_pymupdf()`（优先 `pymupdf`，兼容 `fitz`）、`get_engine()`（RapidOCR 单例惰性加载）、`is_available()`、`ocr_image()`、`ocr_pdf_page(page, pdf_path, page_index)`（用 PyMuPDF 打开源 PDF 渲染对应页）、`pdf_render_available()`、`ocr_pdf_path()` |
@@ -237,7 +237,7 @@ core/ 全部模块不 import PySide6，可独立用于脚本/批处理服务
 | `ocrfix.py` | OCR/乱码修复 | 词组级误识修复（OCR 词组表 + 错别字表）、对话保护、标点/空格修复、全半角、乱码率与严重乱码剔除、OpenCC 繁简转换（占位符保护专名）、断行合并、大小写/数字规范化 |
 | `structure.py` | 章节结构 | 中文/罗马数字转换、分章、标题标准化、缺章/重复/字数异常检测、防盗章标记、sync_chapters 同步章节块与字数 |
 | `formatter.py` | 排版标点 | 换行/空行/空格/零宽字符、中文标点统一、引号配对、省略号/破折号、长段拆分/碎段合并、特殊排版识别 |
-| `rules.py` | 规则引擎 | 46 条 RuleSpec、5 套 SCENE_TEMPLATES、RuleSet 管理开关/白名单/黑名单/自定义正则 |
+| `rules.py` | 规则引擎 | 46 条 RuleSpec、6 套 SCENE_TEMPLATES、RuleSet 管理开关/白名单/黑名单/自定义正则 |
 | `quality.py` | 质量评估 | 段落/章节去重（实际移除重复正文）、SequenceMatcher 相似章节合并、重复率/广告密度/乱码率、综合评分、盗版源特征 |
 | `exporters.py` | 输出 | 5 种格式渲染、EPUB 生成、unified_diff 差异版、报告 JSON、提取内容单独导出、嵌套目录创建 |
 | `ocr_engine.py` | OCR | RapidOCR 单例惰性加载、双栏阅读顺序、PIL/PDF 图片识别 |

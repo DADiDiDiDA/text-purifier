@@ -4,8 +4,6 @@
 
 from __future__ import annotations
 
-import json
-import os
 import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional, Set
@@ -84,7 +82,7 @@ DEFAULT_RULES: List[RuleSpec] = [
 SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
     "webnovel": {
         "label": "网文",
-        "desc": "去除盗版站水印、求票、防盗章，保留章节结构与作者话可选剥离",
+        "desc": "去水印、求票、防盗章",
         "rules": {
             "url": True, "domain": True, "qq_group": True, "wechat": True,
             "email": True, "telephone": True, "pirate_watermark": True,
@@ -115,7 +113,7 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
     },
     "published": {
         "label": "出版小说",
-        "desc": "温和清洗，保留排版与专名，繁简统一，标点严谨",
+        "desc": "温和清洗，保留排版专名",
         "rules": {
             "url": True, "domain": True, "qq_group": True, "wechat": True,
             "email": True, "telephone": True, "pirate_watermark": False,
@@ -146,7 +144,7 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
     },
     "ocr_book": {
         "label": "OCR扫描书",
-        "desc": "激进 OCR 修复：断行合并、形近字、标点修复、乱码剔除",
+        "desc": "断行合并、形近字、标点修复",
         "rules": {
             "url": True, "domain": True, "qq_group": True, "wechat": True,
             "email": True, "telephone": True, "pirate_watermark": True,
@@ -177,7 +175,7 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
     },
     "english": {
         "label": "英文小说",
-        "desc": "保留英文大小写与半角标点，专注广告与格式清理",
+        "desc": "保留大小写，清理广告",
         "rules": {
             "url": True, "domain": True, "qq_group": False, "wechat": False,
             "email": True, "telephone": False, "pirate_watermark": True,
@@ -208,7 +206,7 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
     },
     "llm_corpus": {
         "label": "LLM训练语料",
-        "desc": " aggressively 去噪去重、统一格式，输出干净纯文本，不做文风改写",
+        "desc": "深度去噪去重，输出纯文本",
         "rules": {
             "url": True, "domain": True, "qq_group": True, "wechat": True,
             "email": True, "telephone": True, "pirate_watermark": True,
@@ -236,6 +234,37 @@ SCENE_TEMPLATES: Dict[str, Dict[str, Any]] = {
                    "enable_fullwidth": True, "merge_lines": True, "fix_indent_flag": False,
                    "convert": "t2s", "protect_dialogue": False,
                    "remove_garbled": True, "case_mode": "keep"},
+    },
+    "general": {
+        "label": "通用文本",
+        "desc": "去广告去重，统一排版",
+        "rules": {
+            "url": True, "domain": True, "qq_group": True, "wechat": True,
+            "email": True, "telephone": True, "pirate_watermark": True,
+            "request_support": True, "author_words": True, "anti_piracy_notice": True, "price_info": True,
+            "html_tag": True, "zero_width": True, "duplicate_paragraph": True,
+            "duplicate_line": True, "duplicate_chapter": False,
+            "ocr_char": False, "punct_ocr": False, "fullwidth": True, "merge_lines": False,
+            "garble": True, "traditional": False,
+            "auto_chapter": True, "normalize_title": False, "chapter_number": False,
+            "toc": False, "missing_chapter": False, "chapter_words": False,
+            "newline": True, "blank_lines": True, "spaces": True, "indent": False,
+            "punct": True, "quotes": True, "ellipsis": True, "dash": True,
+            "book_title": True, "space_cn_en": False, "split_paragraph": False,
+            "merge_paragraph": False, "scene": False,
+            "unicode_nfkc": False, "case": False, "number": False, "grammar": False,
+        },
+        "format": {"indent": "", "indent_enabled": False,
+                   "blank_between_paras": "one", "normalize_punct": True,
+                   "unify_quotes": True, "unify_ellipsis": True, "unify_dash": True,
+                   "compress_punct": False, "space_cn_en": "none", "unicode_nfkc": False},
+        "structure": {"normalize_titles": False, "number_style": "keep"},
+        "clean": {"extract_notes": True, "remove_duplicate_lines": True,
+                  "remove_duplicate_paras": True},
+        "ocrfix": {"enable_ocr_chars": False, "enable_punct": True,
+                   "enable_fullwidth": True, "merge_lines": False, "fix_indent_flag": False,
+                   "convert": "none", "protect_dialogue": True,
+                   "remove_garbled": False, "case_mode": "keep"},
     },
 }
 

@@ -10,9 +10,8 @@
 
 from __future__ import annotations
 
-import io
 import threading
-from typing import List, Optional, Tuple
+from typing import List, Optional
 
 _engine = None
 _lock = threading.Lock()

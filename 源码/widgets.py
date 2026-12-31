@@ -9,15 +9,15 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import (QEvent, QPoint, QPointF, QPropertyAnimation, QRect, QRectF,
+from PySide6.QtCore import (QEvent, QPoint, QPointF, QRectF,
                             QSize, Qt, QTimer, QVariantAnimation, Signal)
-from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QFontMetrics, QIcon, QLinearGradient,
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QIcon, QLinearGradient,
                            QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel,
                                QMenu, QPushButton, QSizePolicy, QSpinBox, QToolTip,
                                QVBoxLayout, QWidget)
 
-from theme import (THEME, card_color, glyph_font, qc, rgba, btn_radius, UI_FONT_FAMILIES)
+from theme import (THEME, card_color, glyph_font, qc, rgba, UI_FONT_FAMILIES)
 
 
 def draw_glyph(painter: QPainter, key: str, color, cx: float, cy: float,
@@ -933,7 +933,6 @@ class HelpIcon(QWidget):
         self.update()
 
     def _show_tip(self):
-        p = THEME.p
         try:
             pos = self.mapToGlobal(QPoint(4, self.height() + 8))
         except Exception:

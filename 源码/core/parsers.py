@@ -14,12 +14,11 @@ from __future__ import annotations
 import json
 import os
 import re
-import sys
-from typing import Callable, Iterator, List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from .encoding import (decode_file, detect_encoding, iter_decoded_chunks,
                        normalize_encoding_name)
-from .models import BlockKind, Document, Metadata, TextBlock, Volume
+from .models import BlockKind, Document, Metadata, TextBlock
 
 # ------------------------------------------------------------------ 结构识别正则
 

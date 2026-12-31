@@ -13,32 +13,29 @@ import json
 import os
 import re
 import sys
-import threading
 import time
 import traceback
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QThread, Signal, QTimer
-from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QGuiApplication, QIcon, QLinearGradient,
-                           QPainter, QPainterPath, QPen, QPixmap, QTextCursor)
+from PySide6.QtCore import QPointF, QRectF, Qt, QThread, Signal, QTimer
+from PySide6.QtGui import (QBrush, QColor, QFont, QGuiApplication, QIcon, QLinearGradient,
+                           QPainter, QPen, QPixmap, QTextCursor)
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout,
-                               QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+                               QLabel, QLineEdit,
                                QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
-                               QSpinBox, QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
+                               QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 import core.pipeline as pipeline_mod
 from core.batch import BatchProcessor, scan_folder
-from core.models import BlockKind
 from core.parsers import SUPPORTED
 from core.rules import SCENE_TEMPLATES, RuleSet
-from theme import (THEME, build_qss, icon_font_family, qc, rgba,
-                   btn_radius, UI_FONT_FAMILIES)
-from backdrop import BACKDROP, paint_glass
-from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl, StatTile, Tag,
-                     Toast, SectionHeading, Divider, StatusBadge, ProgressBar,
+from theme import (THEME, build_qss, qc, rgba, UI_FONT_FAMILIES)
+from backdrop import BACKDROP
+from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl,
+                     Toast, SectionHeading, StatusBadge, ProgressBar,
                      ScoreRing, HelpIcon, GlyphIcon, IconButton, ArrowSpinBox,
                      ChoiceButton, MetricCell)
 
-APP_VERSION = "1.8.1"
+APP_VERSION = "1.8.3"
 
 LOG_KEEP_DAYS = 7       # 日志保留天数：启动时清理更早的日志
 LOG_ROTATE_SIZE = 1 << 20  # batch.log 超过 1MB 时轮转为 batch.log.old
@@ -517,7 +514,6 @@ class DiffPreviewDialog(QDialog):
         for h in r.hits:
             if 0 <= h.block_index < len(cleaned):
                 right_changed.add(h.block_index)
-        p = THEME.p
         hl = QTextCharFormat()
         hl.setBackground(QBrush(QColor(255, 180, 0, 70)))
 
@@ -830,7 +826,6 @@ class MainWindow(QWidget):
         lay.setContentsMargins(22, 16, 22, 20)
         lay.setSpacing(14)
 
-        p = THEME.p
         proc = self.cfg.get("processing", {})
 
         # ===== 卡片①：输入 =====
@@ -929,6 +924,7 @@ class MainWindow(QWidget):
             "· OCR 扫描书 —— 形近字、断行、标点修复\n"
             "· 英文小说 —— 保留英文大小写与半角标点\n"
             "· LLM 语料 —— 深度去噪去重，输出干净纯文本\n"
+            "· 通用文本 —— 文章/网页/公众号归档，温和清洗不改章节\n"
             "切换后可在「规则配置」页微调每一条规则。"))
         tpl_head.addStretch(1)
         tpl_box.addLayout(tpl_head)
@@ -943,10 +939,12 @@ class MainWindow(QWidget):
         self.tpl_combo.currentIndexChanged.connect(self._on_template_changed)
         self.tpl_combo.setMinimumWidth(150)
         tpl_box.addWidget(self.tpl_combo)
-        self.tpl_hint = QLabel("针对网文场景优化：去广告、去水印、章节整理")
+        # 初始说明跟着配置里的模板走，不能写死成网文（切过模板后重启会显示错的）
+        self.tpl_hint = QLabel(
+            str((SCENE_TEMPLATES.get(tpl) or {}).get("desc") or "去水印、求票、防盗章"))
         self.tpl_hint.setWordWrap(True)
         self.tpl_hint.setObjectName("tp-hint")
-        self.tpl_hint.setFixedHeight(52)
+        self.tpl_hint.setFixedHeight(36)
         tpl_box.addWidget(self.tpl_hint)
         tpl_box.addStretch(1)
         cfg_row.addLayout(tpl_box, 0)
@@ -1166,8 +1164,6 @@ class MainWindow(QWidget):
         lay = QVBoxLayout(page)
         lay.setContentsMargins(22, 16, 22, 20)
         lay.setSpacing(14)
-
-        p = THEME.p
 
         # 顶部：规则开关卡片
         card = Card()
@@ -1507,7 +1503,6 @@ class MainWindow(QWidget):
         lay.setContentsMargins(22, 16, 22, 20)
         lay.setSpacing(14)
 
-        p = THEME.p
         t = self.cfg.get("theme", {})
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)

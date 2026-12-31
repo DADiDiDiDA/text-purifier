@@ -12,7 +12,7 @@ import re
 import shutil
 from typing import Dict, List, Optional
 
-from .models import BlockKind, Document, Metadata, now_iso
+from .models import BlockKind, Document, now_iso
 from .structure import generate_toc
 
 SUPPORTED_OUTPUT = {"txt", "epub", "html", "md", "json"}

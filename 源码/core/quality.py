@@ -4,11 +4,10 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections import Counter
 from difflib import SequenceMatcher
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Set
 
 from .models import BlockKind, Document, QualityReport, TextBlock, fingerprint
 from .ocrfix import garble_rate

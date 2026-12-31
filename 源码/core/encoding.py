@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import codecs
 import os
-import re
 from typing import Iterator, Optional, Tuple
 
 # 候选编码（按优先级）。BOM 已在 detect_bom 单独处理，这里不再列 utf-8-sig。

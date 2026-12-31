@@ -255,9 +255,7 @@ def flat(w) -> None:
 
 def build_qss(p: Palette) -> str:
     """根据调色板生成全局样式表（v1.2 视觉重构）。"""
-    tint_bg = p.accent_tint or p.accent
     divider = p.divider or p.border
-    shadow = p.shadow or p.bg
     return f"""
     QWidget {{
         color: {p.text};
