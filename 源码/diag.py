@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""统一诊断：日志目录、崩溃日志与一键导出诊断包（v1.8.8）。
+"""统一诊断：日志目录、崩溃日志与一键导出诊断包（v1.8.9）。
 
 - ``log_dir()``：本程序日志目录（ROOT/config，batch.log 等批量日志与 crash.log 都在此）
 - ``install_crash_hook()``：未捕获异常追加进 <log_dir>/crash.log
@@ -21,7 +21,7 @@ import traceback
 import zipfile
 
 APP_NAME = "文本净化器"
-APP_VERSION = "1.8.8"     # 与 app.py 的 APP_VERSION 保持一致（check_docs.py 会校验）
+APP_VERSION = "1.8.9"     # 与 app.py 的 APP_VERSION 保持一致（check_docs.py 会校验）
 MAX_LOG_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_BYTES = 20 * 1024 * 1024
 CRASH_MAX_BYTES = 1024 * 1024

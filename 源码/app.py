@@ -38,7 +38,7 @@ from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl,
                      ScoreRing, HelpIcon, GlyphIcon, IconButton, ArrowSpinBox,
                      ChoiceButton, MetricCell)
 
-APP_VERSION = "1.8.8"
+APP_VERSION = "1.8.9"
 
 LOG_KEEP_DAYS = 7       # 日志保留天数：启动时清理更早的日志
 LOG_ROTATE_SIZE = 1 << 20  # batch.log 超过 1MB 时轮转为 batch.log.old
@@ -1604,6 +1604,24 @@ class MainWindow(QWidget):
         cl.addWidget(self.report_view, 1)
         lay.addWidget(card, 1)
 
+        # 批量统计（v1.8.9）：最近一次批量处理写入 config/batch_stats.json 的汇总
+        bcard = Card()
+        bl = QVBoxLayout(bcard)
+        bl.setContentsMargins(20, 14, 20, 16)
+        bl.setSpacing(8)
+        bhead = QHBoxLayout()
+        bhead.addWidget(SectionHeading("批量统计（最近一次）", accent=True))
+        bhead.addStretch(1)
+        self.batch_stats_status = StatusBadge("暂无数据", "info")
+        bhead.addWidget(self.batch_stats_status)
+        bl.addLayout(bhead)
+        self.batch_stats_view = QPlainTextEdit()
+        self.batch_stats_view.setReadOnly(True)
+        self.batch_stats_view.setObjectName("tp-readonly")
+        self.batch_stats_view.setFixedHeight(118)
+        bl.addWidget(self.batch_stats_view)
+        lay.addWidget(bcard)
+
         btn_row = QHBoxLayout()
         b1 = IconButton("folder", "打开输出文件夹", "soft")
         b1.clicked.connect(self._open_output)
@@ -1613,6 +1631,7 @@ class MainWindow(QWidget):
         return page
 
     def _refresh_report_page(self):
+        self._refresh_batch_stats()
         if self.current_doc is None:
             self.report_view.setPlainText("尚未处理文件。请先在「处理中心」完成一次净化。")
             return
@@ -1651,6 +1670,45 @@ class MainWindow(QWidget):
         for h in r.hits[:80]:
             lines.append(f"  {h.rule}: 「{h.original[:40]}」→「{h.replacement[:20]}」")
         self.report_view.setPlainText("\n".join(lines))
+        self._refresh_batch_stats()
+
+    def _refresh_batch_stats(self) -> None:
+        """批量统计卡（v1.8.9）：显示最近一次批量处理落盘的统计摘要。"""
+        try:
+            txt = self._batch_stats_text()
+            self.batch_stats_view.setPlainText(txt)
+            has = not txt.startswith("暂无批量统计")
+            self.batch_stats_status.set_kind("success" if has else "info")
+            self.batch_stats_status.setText("已生成" if has else "暂无数据")
+        except Exception:
+            pass
+
+    def _batch_stats_text(self) -> str:
+        """读取最近一次批量统计（优先正式批量，其次批量试跑）。v1.8.9"""
+        for name, label in (("batch_stats.json", "正式批量"),
+                            ("batch_trial_stats.json", "批量试跑")):
+            path = os.path.join(ROOT, "config", name)
+            try:
+                if not os.path.exists(path):
+                    continue
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict) or not data.get("files"):
+                    continue
+                txt = format_stats_text(data, top_n=8)
+                meta = []
+                if data.get("generated_at"):
+                    meta.append("生成于 %s" % data["generated_at"])
+                src = str(data.get("source_dir") or "").strip()
+                if src:
+                    meta.append("目录：%s" % src)
+                if meta:
+                    txt += "\n（%s · %s）" % (label, " · ".join(meta))
+                return txt
+            except Exception:
+                continue
+        return ("暂无批量统计：完成一次批量处理后，这里会显示最近一次的汇总"
+                "（文件数 / 规则命中 / 字符减少 / 耗时）。")
 
     # ---------- 页面5：设置 ----------
     def _build_settings_page(self):
@@ -1714,11 +1772,23 @@ class MainWindow(QWidget):
         b_del.setObjectName("soft")
         b_del.clicked.connect(self._delete_selected_scheme)
         sch_row.addWidget(b_del)
+        # v1.8.9：方案与自定义正则规则导出 / 导入（换设备、备份、分享用）
+        b_exp = QPushButton("导出…")
+        b_exp.setObjectName("soft")
+        b_exp.setToolTip("把全部「我的方案」与规则配置页的「自定义正则规则」导出为 JSON 文件")
+        b_exp.clicked.connect(self._export_preset_bundle)
+        sch_row.addWidget(b_exp)
+        b_imp = QPushButton("导入…")
+        b_imp.setObjectName("soft")
+        b_imp.setToolTip("从 JSON 文件导入方案（同名覆盖）与自定义正则规则（自动去重）")
+        b_imp.clicked.connect(self._import_preset_bundle)
+        sch_row.addWidget(b_imp)
         sch_row.addStretch(1)
         cs_l.addLayout(sch_row)
         hint_sch = QLabel(
             "把当前的模板、开关、繁简转换与 Word 排版存成方案；"
-            "换设备或换场景时一键套用（不影响批量列表与输出目录）。")
+            "换设备或换场景时一键套用（不影响批量列表与输出目录）。"
+            "「导出… / 导入…」会连同规则配置页的自定义正则规则一起带走。")
         hint_sch.setObjectName("tp-hint")
         hint_sch.setWordWrap(True)
         cs_l.addWidget(hint_sch)
@@ -2044,6 +2114,135 @@ class MainWindow(QWidget):
         save_config(self.cfg)
         self._reload_schemes()
         Toast(self, "已删除方案「%s」" % name, "info").pop(self)
+
+    # ---------- 方案 / 自定义规则导出与导入（v1.8.9）----------
+    def _preset_bundle(self) -> dict:
+        """打包当前「我的方案」与自定义正则规则（以界面输入为准）。"""
+        schemes = self.cfg.get("schemes")
+        if not isinstance(schemes, dict):
+            schemes = {}
+        ed = getattr(self, "custom_rules_edit", None)
+        if ed is not None:
+            parsed, _errs = parse_custom_rules_text(ed.toPlainText())
+        else:
+            parsed = (self.cfg.get("processing") or {}).get("custom_rules") or []
+        rules = []
+        for r in parsed or []:
+            if isinstance(r, dict) and r.get("pattern"):
+                rules.append({"pattern": str(r.get("pattern")),
+                              "replacement": str(r.get("replacement") or "")})
+        return {"schema": 1, "app": APP_NAME,
+                "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "schemes": schemes, "custom_rules": rules}
+
+    def _export_preset_bundle(self):
+        data = self._preset_bundle()
+        if not data["schemes"] and not data["custom_rules"]:
+            Toast(self, "没有可导出的内容：先保存一个方案，或填写自定义正则规则", "info").pop(self)
+            return
+        default_name = "文本净化-方案与规则-%s.json" % time.strftime("%Y%m%d")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出方案与自定义规则", default_name, "JSON 文件 (*.json)")
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        try:
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except Exception as e:
+            Toast(self, "导出失败：%s" % e, "danger").pop(self)
+            return
+        Toast(self, "已导出 %d 个方案、%d 条自定义规则"
+              % (len(data["schemes"]), len(data["custom_rules"])), "success").pop(self)
+
+    def _import_preset_bundle(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "导入方案与自定义规则", "", "JSON 文件 (*.json)")
+        if not path:
+            return
+        try:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+        except Exception as e:
+            Toast(self, "读取失败：不是有效的 JSON 文件（%s）" % e, "danger").pop(self)
+            return
+        if not isinstance(data, dict):
+            Toast(self, "导入失败：文件内容应为 JSON 对象", "danger").pop(self)
+            return
+        try:
+            if not self._apply_preset_bundle(data):
+                Toast(self, "导入失败：文件里没有可用的方案或自定义规则", "danger").pop(self)
+                return
+        except Exception as e:
+            Toast(self, "导入失败：%s" % e, "danger").pop(self)
+            return
+        Toast(self, "已导入 %d 个方案、%d 条自定义规则" % self._bundle_counts,
+              "success").pop(self)
+
+    def _apply_preset_bundle(self, data: dict) -> bool:
+        """合并方案（同名覆盖）与自定义规则（去重、跳过非法正则）；返回是否有改动。"""
+        schemes = self.cfg.get("schemes")
+        if not isinstance(schemes, dict):
+            schemes = {}
+            self.cfg["schemes"] = schemes
+        n_sch = 0
+        raw_sch = data.get("schemes")
+        if isinstance(raw_sch, dict):
+            for name, scheme in raw_sch.items():
+                nm = str(name or "").strip()
+                if not nm or not isinstance(scheme, dict):
+                    continue
+                schemes[nm] = scheme
+                n_sch += 1
+        self._reload_schemes()
+
+        ed = getattr(self, "custom_rules_edit", None)
+        if ed is not None:
+            lines = [ln for ln in ed.toPlainText().splitlines() if ln.strip()]
+        else:
+            lines = []
+            for r in (self.cfg.get("processing") or {}).get("custom_rules") or []:
+                if isinstance(r, dict) and r.get("pattern"):
+                    lines.append("%s => %s" % (r.get("pattern"), r.get("replacement") or ""))
+        seen = set()
+        for ln in lines:
+            parsed, _errs = parse_custom_rules_text(ln)
+            for p in parsed:
+                seen.add((str(p.get("pattern") or ""), str(p.get("replacement") or "")))
+        n_rule = 0
+        raw_rules = data.get("custom_rules")
+        if isinstance(raw_rules, list):
+            for r in raw_rules:
+                if not isinstance(r, dict):
+                    continue
+                pat = str(r.get("pattern") or "").strip()
+                repl = str(r.get("replacement") or "")
+                if not pat:
+                    continue
+                try:
+                    re.compile(pat)
+                except re.error:
+                    continue
+                key = (pat, repl)
+                if key in seen:
+                    continue
+                seen.add(key)
+                lines.append("%s => %s" % (
+                    pat, repl.replace("\n", "\\n").replace("\t", "\\t")))
+                n_rule += 1
+        if n_rule and ed is not None:
+            ed.setPlainText("\n".join(lines))
+        self._bundle_counts = (n_sch, n_rule)
+        if not n_sch and not n_rule:
+            return False
+        proc = self.cfg.setdefault("processing", {})
+        if n_rule:
+            proc["custom_rules"] = self._parse_custom_rules()
+        save_config(self.cfg)
+        return True
 
     def _save_settings(self):
         # Word 排版随「保存设置」一并落盘（v1.8.7）
