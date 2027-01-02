@@ -6,9 +6,11 @@
 | --- | --- |
 | 平台 | Windows 10 / 11 |
 | 技术栈 | Python 3.13 · PySide6 · PyInstaller（onedir 目录分发，免安装） · RapidOCR(ONNXRuntime) · PyMuPDF（扫描 PDF 渲染） |
-| 版本 | v1.8.9 |
+| 版本 | v1.8.10 |
 | 形态 | `文本净化器.exe` + `_internal\` 依赖目录 + 源码目录；全部处理本地离线完成 |
 
+> **v1.8.10 变更**：程序改为必须管理员运行 + 错误处理完善——exe 清单加 `uac_admin`（启动即弹 UAC，拒绝无法运行），源码方式未提权时自动用 `ShellExecuteW("runas")` 以管理员身份重启自己（`--elevated-retry` 防循环，拒绝 UAC 退出码 5 并弹窗）；后台线程未捕获异常（`threading.excepthook`）、unraisable 异常与顶层启动异常统一写入 `config/crash.log`（1MB 轮转），顶层启动失败弹窗提示（退出码 1）。
+>
 > **v1.8.9 变更**：设置页「我的方案」新增「导出… / 导入…」，可把全部命名方案连同规则配置页的自定义正则规则打包成 JSON 带走（同名方案覆盖、自定义规则按正则去重并跳过非法表达式）；「报告中心」新增「批量统计（最近一次）」卡片，直接展示 `config/batch_stats.json`（或试跑统计 `batch_trial_stats.json`）的汇总，不必翻批量日志。同时补齐 README 的规则配置全局选项条、报告评分档位、自定义正则注释与模块数量等说明。此前 v1.8.8 的自定义替换规则、我的方案、差异跳转与统一诊断详见 [update.md](update.md)。
 
 > **v1.8.8 变更**：新增「自定义替换规则」（每行 `查找 => 替换`，支持 `=>` / `->`，语法错误即时标红）、「我的方案」（把当前模板 / 开关 / 繁简 / Word 排版存成命名方案，一键套用）、差异预览「上一处 / 下一处」跳转与差异计数、批量统计汇总（写 `config/batch_stats.json`）、统一「日志与诊断」（打开日志目录 / 导出脱敏诊断包）。此前 v1.8.7 的 Word 排版自定义与「试跑前 N 个」、v1.8.6 的 Word(.docx) 输出与「只重试失败项」、v1.8.5 的 Markdown 表格支持详见 [update.md](update.md)。
@@ -141,7 +143,7 @@ python -m PyInstaller TextPurifier.spec --noconfirm --clean
 
 - [PROJECT.md](PROJECT.md)：AI 接手须知与项目地图（架构、数据流、模块职责、关键不变量、常见坑、验证）
 - [进度.md](进度.md)：功能完成状态、各版本验证记录与待验证 Backlog
-- [update.md](update.md)：全部版本更新记录（v1.1.0 → v1.8.9）
+- [update.md](update.md)：全部版本更新记录（v1.1.0 → v1.8.10）
 
 ## 给 AI 看的边界
 
@@ -154,5 +156,5 @@ python -m PyInstaller TextPurifier.spec --noconfirm --clean
 
 ## 更新日志
 
-各版本更新记录已独立成 [update.md](update.md)（v1.1.0 → v1.8.9 全量记录）。
+各版本更新记录已独立成 [update.md](update.md)（v1.1.0 → v1.8.10 全量记录）。
 

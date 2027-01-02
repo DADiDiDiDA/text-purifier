@@ -94,6 +94,9 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    # v1.8.10：程序必须管理员运行——exe 清单要求提权（启动即弹 UAC），
+    # 文件读写 / 批处理 / 进程清理等操作全部以管理员身份执行
+    uac_admin=True,
     contents_directory="_internal",
 )
 

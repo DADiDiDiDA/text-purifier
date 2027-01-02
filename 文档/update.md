@@ -5,11 +5,19 @@
 - 项目介绍、功能与使用方法：[README.md](README.md)
 - 代码结构、数据模型与开发注意事项：[PROJECT.md](PROJECT.md)
 - 功能完成状态与验证记录：[进度.md](进度.md)
-- 当前版本：**v1.8.9**
+- 当前版本：**v1.8.10**
 
 > **给 AI 的阅读提示**：本文件按时间累积，历史条目中的行为可能已被后续版本取代
 > （例如 v1.8.5 的 `SUPPORTED_OUTPUT` 为 5 格式，v1.8.6 起新增 docx 共 6 格式；
 > v1.8.1 起分发形态为 onedir 目录）。判断当前实现请以 `PROJECT.md` §1–§9 与代码为准。
+
+## v1.8.10（2027-01-02）
+
+**必须管理员运行 + 错误处理完善**
+
+- **必须管理员运行**：`源码/TextPurifier.spec` 加 `uac_admin=True`（exe 清单 `requireAdministrator`，启动弹 UAC）；`源码/diag.py` 新增 `is_admin()` / `elevation_command()`（`ENTRY_SCRIPT="app.py"`）/ `relaunch_as_admin()`；`源码/app.py` 新增 `_ensure_admin()` 并在 `main()` 最前执行——源码方式未提权时用 `ShellExecuteW("runas")` 以管理员身份重启自己（`--elevated-retry` 防循环，拒绝 UAC 或提权失败返回退出码 5 并弹错误框），文件读写 / 批量处理 / 清理等操作全部以管理员身份执行。
+- **错误处理完善**：`diag.write_crash_text()` 统一写 `config/crash.log`（1MB 轮转）；新增 `diag.install_thread_hooks()`（`threading.excepthook` + `sys.unraisablehook`，幂等且链住已有钩子），`main()` 启动时安装（`--selftest` 同样生效）；顶层 `__main__` 捕获启动/运行异常写 crash.log 并弹窗，退出码 1。
+- **验证**：新增仓库根 `verify_admin_v1810.py` 全过；`verify_smoke.py`、`check_docs.py` 通过；已打包部署至 `D://玩机工具//文本净化//`。
 
 ## v1.8.9（2027-01-01）
 
