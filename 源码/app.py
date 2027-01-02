@@ -22,7 +22,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QGuiApplication, QIcon, QLinea
 from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDoubleSpinBox,
                                QFileDialog, QFrame, QHBoxLayout,
                                QLabel, QLineEdit,
-                               QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
+                               QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy,
                                QStackedWidget, QTextEdit, QVBoxLayout, QWidget)
 
 import diag
@@ -38,7 +38,7 @@ from widgets import (Card, NavButton, ToggleSwitch, SegmentedControl,
                      ScoreRing, HelpIcon, GlyphIcon, IconButton, ArrowSpinBox,
                      ChoiceButton, MetricCell)
 
-APP_VERSION = "1.8.10"
+APP_VERSION = "1.8.11"
 
 LOG_KEEP_DAYS = 7       # 日志保留天数：启动时清理更早的日志
 LOG_ROTATE_SIZE = 1 << 20  # batch.log 超过 1MB 时轮转为 batch.log.old
@@ -164,6 +164,62 @@ def app_root() -> str:
 
 
 ROOT = app_root()
+
+
+# ---------------------------------------------------------------- 单实例（v1.8.11）
+# 两个窗口同时跑会并发写 config、争抢同一输出目录，批量线程还会互抢 OCR/模型
+# 资源拖慢两边。用 Windows 命名互斥体限制为单实例：二次启动把已有窗口切回前台
+# 后退出。实现与 maa 发布器同款（句柄持有到进程结束，无残留）。
+_single_instance_handle = None
+
+
+def _instance_mutex_name():
+    """按程序目录生成互斥体名：同一份程序只允许一个实例，
+    不同目录下的两份副本互不影响（各自写自己的 config）。"""
+    import hashlib
+    h = hashlib.sha1(str(ROOT).lower().encode("utf-8")).hexdigest()[:10]
+    return f"Local\\TextPurifier_{h}"
+
+
+def acquire_single_instance():
+    """'primary'=本进程唯一实例；'activated'=已切回旧窗口；'blocked'=有实例但没找到窗口。"""
+    global _single_instance_handle
+    if os.name != "nt":
+        return "primary"          # 非 Windows 不做限制
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+        k32.CreateMutexW.restype = wintypes.HANDLE
+        # Win32 成功调用不保证清除 last error：若此前某 API 恰好残留 183，
+        # 首次启动会被误判成「已有实例」而错误退出。调用前先清零。
+        ctypes.set_last_error(0)
+        _single_instance_handle = k32.CreateMutexW(None, False, _instance_mutex_name())
+        # 句柄一直持有到进程结束，互斥体随之释放（不会像 QLocalServer 那样留残留）
+        if ctypes.get_last_error() != 183:      # ERROR_ALREADY_EXISTS
+            return "primary"
+    except Exception:
+        return "primary"          # 检测失败时不要阻塞正常使用
+
+    # 已有实例：把它的窗口切到前台。首个实例可能还在初始化，稍等重试。
+    try:
+        import ctypes
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        title = f"{APP_NAME} v{APP_VERSION}"
+        for _ in range(50):
+            hwnd = u32.FindWindowW(None, title)
+            if hwnd:
+                if u32.IsIconic(hwnd):
+                    u32.ShowWindow(hwnd, 9)       # SW_RESTORE
+                u32.BringWindowToTop(hwnd)
+                u32.SetForegroundWindow(hwnd)
+                return "activated"
+            time.sleep(0.16)
+    except Exception:
+        pass
+    return "blocked"
 
 
 def prune_old_logs():
@@ -2857,6 +2913,18 @@ def main():
     app.setApplicationName(APP_NAME)
     app.setWindowIcon(app_icon())
     _setup_default_font(app)
+
+    # v1.8.11：单实例——已有实例就把它的窗口切回前台，本进程退出
+    inst_state = acquire_single_instance()
+    if inst_state == "activated":
+        return 0                # 已把旧窗口切到前台，本进程静默退出
+    if inst_state == "blocked":
+        QMessageBox.information(
+            None, "已在运行",
+            "文本净化器已经在运行。\n"
+            "没有找到它的窗口，可能被最小化到了其他桌面，请从任务栏切回。")
+        return 0
+
     cfg = load_config()
     # 系统明暗检测
     try:
@@ -2870,6 +2938,16 @@ def main():
 
     window = MainWindow(cfg)
     window.show()
+
+    # v1.8.11：启动后延迟检测 crash.log 近期是否新增异常，有才弹提示
+    def _startup_crash_hint():
+        try:
+            hint = diag.crash_recent()
+            if hint:
+                Toast(window, "检测到异常记录 · %s" % hint, "warning").pop(window)
+        except Exception:
+            pass
+    QTimer.singleShot(2500, _startup_crash_hint)
     return app.exec()
 
 

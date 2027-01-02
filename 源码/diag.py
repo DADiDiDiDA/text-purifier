@@ -23,7 +23,7 @@ import traceback
 import zipfile
 
 APP_NAME = "文本净化器"
-APP_VERSION = "1.8.10"    # 与 app.py 的 APP_VERSION 保持一致（check_docs.py 会校验）
+APP_VERSION = "1.8.11"    # 与 app.py 的 APP_VERSION 保持一致（check_docs.py 会校验）
 MAX_LOG_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_BYTES = 20 * 1024 * 1024
 CRASH_MAX_BYTES = 1024 * 1024
@@ -40,6 +40,37 @@ _SECRET_TEXT_RES = (
 
 def app_version() -> str:
     return APP_VERSION
+
+
+def crash_recent(max_age_sec: float = 86400.0) -> str:
+    """最近一段时间 crash.log 有新异常则返回提示摘要，否则返回空串（v1.8.11）。
+
+    只读不写；供启动后延迟几秒做界面提示——异常多数发生在上一次会话，
+    靠用户自己翻日志才能发现，等于没有发现。摘要带最后一条记录的标题行
+    （===== 时间戳 =====）与文件位置。"""
+    try:
+        path = os.path.join(log_dir(), "crash.log")
+        st = os.stat(path)
+        if time.time() - st.st_mtime > max_age_sec or st.st_size <= 0:
+            return ""
+        tail = ""
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            f.seek(max(0, st.st_size - 2048))
+            tail = f.read()
+        last = ""
+        for ln in reversed(tail.splitlines()):
+            ln = ln.strip()
+            if ln:
+                last = ln
+                break
+        if len(last) > 200:
+            last = last[:200] + "…"
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(st.st_mtime))
+        return "最后记录 %s：%s（详见 %s）" % (when, last or "未知异常", path)
+    except OSError:
+        return ""
+    except Exception:
+        return ""
 
 
 # ==================== 管理员运行（v1.8.10） ====================

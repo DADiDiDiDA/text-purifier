@@ -6,8 +6,10 @@
 | --- | --- |
 | 平台 | Windows 10 / 11 |
 | 技术栈 | Python 3.13 · PySide6 · PyInstaller（onedir 目录分发，免安装） · RapidOCR(ONNXRuntime) · PyMuPDF（扫描 PDF 渲染） |
-| 版本 | v1.8.10 |
+| 版本 | v1.8.11 |
 | 形态 | `文本净化器.exe` + `_internal\` 依赖目录 + 源码目录；全部处理本地离线完成 |
+
+> **v1.8.11 变更**：单实例锁 + 启动异常记录提示——程序改用 Windows 命名互斥体限制单实例（与 maa 发布器同款），双开时自动把已有窗口切回前台（找不到窗口弹「已在运行」提示），避免并发写 config / 争抢输出目录与 OCR 资源；启动后自动检测 `config/crash.log` 近 24 小时内是否新增异常记录，有才弹 Toast 提示（避免每次启动打扰）。
 
 > **v1.8.10 变更**：程序改为必须管理员运行 + 错误处理完善——exe 清单加 `uac_admin`（启动即弹 UAC，拒绝无法运行），源码方式未提权时自动用 `ShellExecuteW("runas")` 以管理员身份重启自己（`--elevated-retry` 防循环，拒绝 UAC 退出码 5 并弹窗）；后台线程未捕获异常（`threading.excepthook`）、unraisable 异常与顶层启动异常统一写入 `config/crash.log`（1MB 轮转），顶层启动失败弹窗提示（退出码 1）。
 >
@@ -143,7 +145,7 @@ python -m PyInstaller TextPurifier.spec --noconfirm --clean
 
 - [PROJECT.md](PROJECT.md)：AI 接手须知与项目地图（架构、数据流、模块职责、关键不变量、常见坑、验证）
 - [进度.md](进度.md)：功能完成状态、各版本验证记录与待验证 Backlog
-- [update.md](update.md)：全部版本更新记录（v1.1.0 → v1.8.10）
+- [update.md](update.md)：全部版本更新记录（v1.1.0 → v1.8.11）
 
 ## 给 AI 看的边界
 
