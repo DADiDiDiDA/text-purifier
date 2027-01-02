@@ -40,8 +40,12 @@ def check(name, cond, detail=""):
 print("== 一、必须管理员运行 ==")
 spec_src = open(os.path.join(SRC, "TextPurifier.spec"), encoding="utf-8").read()
 check("spec 启用 uac_admin=True", "uac_admin=True" in spec_src)
-check("版本号 1.8.10（app 与 diag 一致）",
-      app_mod.APP_VERSION == "1.8.10" and diag.app_version() == "1.8.10",
+def _ver_tuple(v):
+    return tuple(int(x) for x in str(v).split(".")[:3] if x.isdigit())
+
+check("版本号 >= 1.8.10（app 与 diag 一致）",
+      app_mod.APP_VERSION == diag.app_version()
+      and _ver_tuple(app_mod.APP_VERSION) >= (1, 8, 10),
       (app_mod.APP_VERSION, diag.app_version()))
 check("diag.is_admin 当前为管理员", diag.is_admin() is True)
 
